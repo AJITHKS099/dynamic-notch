@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.1.0** · 64-bit Windows 10 and 11 · one 2.9 MB setup file
+**Version 1.2.0** · 64-bit Windows 10 and 11 · one 2.9 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -45,7 +45,7 @@ To update, run a newer setup file. To remove it, use Windows Settings > Apps. Ad
 - **OBS timer:** in OBS, turn on Tools > WebSocket Server Settings > Enable WebSocket server. The port and password are read from OBS's own settings on the same PC.
 - **PC stats** come from Argus while it is open, otherwise from Windows (CPU and RAM only).
 - **Quit, or start with Windows:** gear icon, then scroll down.
-- **Memory:** about 12 MB when closed and idle, measured on one PC. It rises while in use.
+- **Memory:** about 15 MB when closed and idle, measured on one PC. It rises while in use.
 
 ## Privacy
 
@@ -55,6 +55,8 @@ There is no account and no tracking. These are the only things that leave the PC
 - **Weather:** the city you type and its coordinates go to [Open-Meteo](https://open-meteo.com). Nothing is sent until you enter one.
 - **Wi-Fi passwords:** what you type goes to Windows, which keeps it with your other networks. The app does not store it.
 - **Phone sharing:** stays on your own network, on a random address that works only while sharing is on. It is plain HTTP, so use it on networks you trust.
+
+**The problem log** takes no personal information, is not sent to third-party companies, and is only used to improve the product. It is kept only if you say yes when the notch asks, the first time you open it. Until then, and after a no, nothing is written. It holds errors and where a crash happened, slow moments, which tabs and features were used, the app and Windows version, and the screen, memory and graphics chip. It never holds names, files, songs, sites, networks, places or messages: the code can only write fixed words and numbers, plus that one line about the PC. It is a plain text file in `%USERPROFILE%\.dynamic-island\log`, at most about 256 KB, and the app never sends it. To share it, use Settings > Problem log > Show the file. Switching it off deletes it.
 
 Clipboard history is kept over a restart in `%USERPROFILE%\.dynamic-island\clipboard`, encrypted for your Windows account. Settings can switch that off. Entries that password managers mark as private are skipped. Settings are in `%USERPROFILE%\.dynamic-island\config.json` (the app's first name).
 

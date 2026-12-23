@@ -201,11 +201,13 @@ fn tiles(cx: &mut Cx) {
                 }
                 2 => {
                     cx.c.night = !cx.c.night;
+                    crate::log::used("switched the night light");
                     let _ = cx.cmd.night.send((cx.c.night, cx.c.warmth, cx.c.mono));
                 }
                 3 => {
                     if let Some(f) = sys.focus {
                         let _ = cx.cmd.sys.send(SysCmd::Focus(!f));
+                        crate::log::used("switched Focus");
                         cx.s.sys.focus = Some(!f);
                     }
                 }
@@ -214,6 +216,7 @@ fn tiles(cx: &mut Cx) {
                 }
                 _ => {
                     cx.c.mono = !cx.c.mono;
+                    crate::log::used("switched black and white");
                     let _ = cx.cmd.night.send((cx.c.night, cx.c.warmth, cx.c.mono));
                 }
             }
@@ -238,6 +241,7 @@ fn tiles(cx: &mut Cx) {
             cx.ui.g.text(s, q, T21, DIM.mix(FG, h.t).mix(DARK, near), Al::C);
             if h.clicked {
                 let _ = cx.cmd.sys.send(SysCmd::Power(i));
+                crate::log::used("changed the power mode");
                 cx.s.sys.power = Some(i);
             }
         }
@@ -346,6 +350,7 @@ pub fn calls(cx: &mut Cx) {
             } else {
                 cx.c.camera_off = seen;
                 let _ = cx.cmd.sys.send(SysCmd::Camera(!seen));
+                crate::log::used("switched the camera");
             }
         }
     }

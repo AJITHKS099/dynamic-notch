@@ -170,6 +170,12 @@ pub fn pick(hub: Arc<Hub>, why: Pick) {
         if let Err(e) = &r {
             println!("file dialog: {e}");
         }
+        if let Err(e) = &r {
+            // Not when the person pressed Cancel.
+            if e.code().0 as u32 != 0x800704C7 {
+                crate::log::fault("file dialog", e.code().0 as i64);
+            }
+        }
         if let Ok(v) = r {
             hub.lock().picked.push((why, v));
             hub.wake();

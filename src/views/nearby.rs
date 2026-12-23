@@ -27,6 +27,7 @@ fn icon(w: What) -> &'static str {
 /// Opens a list from its tile.
 pub fn open(cx: &mut Cx, r: Radio) {
     cx.v.near = Some(r);
+    crate::log::used(if r == Radio::Wifi { "opened the Wi-Fi list" } else { "opened the Bluetooth list" });
     cx.v.near_ask = None;
     cx.s.near = Nearby { looking: true, ..Default::default() };
     cx.ui.scroll.insert("near", (0.0, 0.0));

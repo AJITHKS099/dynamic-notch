@@ -88,7 +88,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
             mk("d", Maker::Claude, Mood::Done, "Older", "api", crate::icons::CHECK, "", 9000),
         ];
     }
-    let mut cfg = Config { city: "London".into(), shelf: files.clone(), ..Default::default() };
+    let mut cfg = Config { city: "London".into(), shelf: files.clone(), log: Some(false), ..Default::default() };
     cfg.todos = ["Send the invoice", "Book the dentist"].map(|t| Todo { text: t.into(), done: false }).into();
     cfg.snippets = vec![Snippet { name: "Home address".into(), text: "12 Long Street\nLeeds LS1 4AB".into() }];
     let g = Gfx::new(None, (WIN_W * zoom) as u32, (WIN_H * zoom) as u32, zoom)?;
@@ -196,6 +196,18 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         hub.lock().sys.bluetooth = Some(true);
         app.view.near = None;
     }
+    app.view.tab = Tab::Music;
+    app.cfg.log = None;
+    app.settle();
+    shot(&mut app, "17-consent")?;
+    app.cfg.log = Some(true);
+    app.view.settings = true;
+    app.settle();
+    app.ui.scroll.insert("settings", (1060.0, 1060.0));
+    shot(&mut app, "17-consent-settings")?;
+    app.view.settings = false;
+    app.settle();
+    app.cfg.log = Some(false);
     app.view.tab = Tab::Widgets;
     hub.lock().sys.battery = Some((64, true));
     for (n, code) in [("clear", 0), ("partly", 2), ("cloudy", 3), ("fog", 45), ("rain", 63), ("snow", 75), ("storm", 95), ("hot", 1)] {

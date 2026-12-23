@@ -262,6 +262,7 @@ impl Wifi {
             e
         };
         if e != 0 {
+            crate::log::fault("asking Windows to join Wi-Fi", e as i64);
             return self.failed(hub, id, made, key.is_some());
         }
         set(hub, |s| (s.busy, s.note, s.password) = (Some(id.clone()), None, None));
@@ -282,14 +283,17 @@ impl Wifi {
             let ended = ENDED.lock().unwrap_or_else(|e| e.into_inner()).take();
             match ended {
                 Some(0) => {
+                    crate::log::used("joined a Wi-Fi network");
                     self.trying = None;
                     set(hub, |s| (s.busy, s.note, s.password) = (None, None, None));
                 }
-                Some(_) => {
+                Some(why) => {
+                    crate::log::fault("joining Wi-Fi", why as i64);
                     self.trying = None;
                     self.failed(hub, id, fresh, false);
                 }
                 None if Instant::now() > until => {
+                    crate::log::fault("joining Wi-Fi, no answer", 0);
                     self.trying = None;
                     self.failed(hub, id, fresh, false);
                 }
@@ -503,6 +507,11 @@ fn pair(hub: &Arc<Hub>, d: &DeviceInformation) -> windows::core::Result<bool> {
         Ok(())
     }))?;
     let r = c.PairAsync(DevicePairingKinds::ConfirmOnly | DevicePairingKinds::ProvidePin | DevicePairingKinds::DisplayPin | DevicePairingKinds::ConfirmPinMatch)?.join()?.Status()?;
+    if r == DevicePairingResultStatus::Paired {
+        crate::log::used("paired a Bluetooth device");
+    } else {
+        crate::log::fault("pairing Bluetooth", r.0 as i64);
+    }
     Ok(r == DevicePairingResultStatus::Paired || r == DevicePairingResultStatus::AlreadyPaired)
 }
 
@@ -532,6 +541,7 @@ fn device(hub: Arc<Hub>, d: DeviceInformation, seen: Seen, on: bool) {
             std::thread::sleep(Duration::from_millis(150));
         }
         if linked() != on {
+            crate::log::fault(if on { "connecting Bluetooth" } else { "disconnecting Bluetooth" }, sound as i64);
             say = match (on, sound) {
                 (true, true) => Some("No answer. Is it on and close by?"),
                 (true, false) if known => Some("Switch it on: it connects by itself"),

@@ -202,6 +202,8 @@ pub fn remove(silent: bool) {
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, ENTRY);
     }
+    // The log goes in any case.
+    let _ = std::fs::remove_dir_all(crate::store::dir().join("log"));
     if wipe {
         let _ = std::fs::remove_dir_all(crate::store::dir());
     }

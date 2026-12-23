@@ -314,7 +314,17 @@ fn make_dev(factory: &ID2D1Factory1, hwnd: Option<HWND>, w: u32, h: u32) -> Resu
         }
         let d3d: ID3D11Device = d3d.ok_or_else(windows::core::Error::from_thread)?;
         let dxgi: IDXGIDevice = d3d.cast()?;
-        let f2: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+        let adapter = dxgi.GetAdapter()?;
+        if let Ok(d) = adapter.GetDesc() {
+            let n = d.Description.iter().position(|c| *c == 0).unwrap_or(d.Description.len());
+            if crate::log::GPU.set(String::from_utf16_lossy(&d.Description[..n])).is_err() {
+                crate::log::used("graphics restarted");
+            }
+        }
+        if soft {
+            crate::log::used("drawing without a graphics chip");
+        }
+        let f2: IDXGIFactory2 = adapter.GetParent()?;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: w,
             Height: h,

@@ -347,6 +347,13 @@ impl App {
         self.area = if resting || self.resting { a } else { self.area.union(&a) };
         self.resting = resting;
 
+        let tab = self.open.then_some(self.view.tab);
+        if tab != self.view.noted {
+            self.view.noted = tab;
+            if let Some(t) = tab {
+                crate::log::used(t.name());
+            }
+        }
         if self.view.tab != Tab::Controls {
             self.view.near = None;
         }

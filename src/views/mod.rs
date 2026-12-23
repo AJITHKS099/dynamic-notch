@@ -2,6 +2,7 @@
 
 mod agents;
 mod clips;
+mod consent;
 mod idle;
 mod lyrics;
 mod media;
@@ -60,6 +61,20 @@ pub const TABS: [(Tab, &str); 9] = [
 ];
 
 impl Tab {
+    /// What the log calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Music => "opened Music",
+            Tab::Web => "opened Web",
+            Tab::Agents => "opened AI agents",
+            Tab::Shelf => "opened Shelf",
+            Tab::Clips => "opened Clipboard",
+            Tab::Widgets => "opened Widgets",
+            Tab::Controls => "opened Controls",
+            Tab::Launch => "opened Launcher",
+            Tab::Calls => "opened Calls",
+        }
+    }
     pub fn height(self) -> f32 {
         match self {
             Tab::Music => 279.0,
@@ -87,6 +102,9 @@ pub enum Action {
     Share(Vec<PathBuf>),
     Layout,
     Autostart(bool),
+    /// The answer to whether a log may be kept.
+    Log(bool),
+    ShowLog,
     Collapse,
     Quit,
 }
@@ -101,6 +119,8 @@ pub struct View {
     pub page: usize,
     pub adding: bool,
     pub city_edit: bool,
+    /// The tab last noted in the log.
+    pub noted: Option<Tab>,
     /// The country list in the settings is open.
     pub countries: bool,
     /// Height of everything in the settings card.
@@ -153,7 +173,7 @@ pub struct View {
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
     }
 }
 
@@ -167,6 +187,9 @@ impl View {
 
 /// Panel height, with room for the words when the song has them.
 pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
+    if c.log.is_none() {
+        return consent::HEIGHT;
+    }
     let words = tab == Tab::Music && c.lyrics > 0 && lyrics::words(s).is_some();
     tab.height() + if words { lyrics::ROOM } else { 0.0 }
 }
@@ -252,6 +275,9 @@ pub fn header(cx: &mut Cx) {
 }
 
 pub fn body(cx: &mut Cx, tab: Tab) {
+    if cx.c.log.is_none() {
+        return consent::draw(cx);
+    }
     match tab {
         Tab::Music => media::draw(cx),
         Tab::Web => panels::web(cx),

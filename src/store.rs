@@ -53,6 +53,8 @@ pub struct Config {
     pub warmth: f32,
     /// Words that follow the song: 0 off, 1 in the panel, 2 on the closed notch too.
     pub lyrics: usize,
+    /// May a log be kept? None until the person has answered.
+    pub log: Option<bool>,
     pub reminders: Vec<crate::remind::Reminder>,
 }
 
@@ -83,6 +85,7 @@ impl Default for Config {
             camera_off: false,
             warmth: 0.5,
             lyrics: 2,
+            log: None,
             reminders: vec![],
         }
     }

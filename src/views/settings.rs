@@ -68,6 +68,13 @@ pub fn overlay(cx: &mut Cx) {
         cx.c.keep_clips = i == 1;
         cx.v.clips_at = Some(std::time::Instant::now());
     }
+    let on = c.log == Some(true);
+    let opts: &[&str] = if on { &["Off", "On", "Show the file"] } else { &["Off", "On"] };
+    match row(cx, view, &mut y, 13, "Problem log", "No personal information, and only to improve the app. Off deletes it.", opts, on as usize) {
+        Some(2) => cx.act.push(Action::ShowLog),
+        Some(i) => consent::answer(cx, i == 1),
+        None => {}
+    }
     let auto = cx.v.autostart as usize;
     if let Some(i) = row(cx, view, &mut y, 6, "Start with Windows", "Open the notch when you sign in.", &["Off", "On"], auto) {
         cx.v.autostart = i == 1;

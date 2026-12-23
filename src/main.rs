@@ -10,6 +10,7 @@ mod clipboard;
 mod gfx;
 mod icons;
 mod install;
+mod log;
 mod keep;
 mod lyrics;
 mod media;
@@ -262,6 +263,8 @@ fn run() -> Result<()> {
     let mut saved = cfg.clone();
     let mut app = App::new(gfx::Gfx::new(Some(hwnd), ww as u32, wh as u32, z)?, hub.clone(), cmd, cfg);
     app.view.autostart = shell::autostart();
+    log::init(app.cfg.log);
+    let (mut slow, mut worst, mut shown) = (0i64, 0f32, false);
     unsafe {
         let _ = AddClipboardFormatListener(hwnd);
         // Fails when another app owns the shortcut; the Calls tab still works.
@@ -322,6 +325,7 @@ fn run() -> Result<()> {
             if m.message == WM_QUIT {
                 night::restore();
                 let _ = store::save(&store::file(), &app.cfg);
+                log::end();
                 if app.cfg.keep_clips && app.view.clips_at.is_some() {
                     keep::save(&keep::dir(), &app.view.clips);
                 }
@@ -537,6 +541,15 @@ fn run() -> Result<()> {
 
         let dt = last.elapsed().as_secs_f32();
         last = Instant::now();
+        if moved && dt > 0.05 {
+            (slow, worst) = (slow + 1, worst.max(dt));
+        }
+        if shown && !app.open && slow > 0 {
+            log::count("slow frames", slow);
+            log::count("slowest frame, ms", (worst * 1000.0) as i64);
+            (slow, worst) = (0, 0.0);
+        }
+        shown = app.open;
         app.ui.dt = step(dt, app.ui.g.period, moved);
         app.ui.beat += app.ui.dt;
         app.ui.now = t0.elapsed().as_secs_f64();
@@ -617,6 +630,7 @@ fn run() -> Result<()> {
                     hold = Instant::now();
                 }
                 Action::Share(files) => {
+                    log::used("shared with a phone");
                     match &app.view.share {
                         // One is running already: offer these as well.
                         Some(s) => s.add(files),
@@ -632,6 +646,11 @@ fn run() -> Result<()> {
                     app.view.phone = app.view.share.is_some();
                     app.view.share_failed = !app.view.phone;
                 }
+                Action::Log(yes) => {
+                    log::allow(yes);
+                    dirty = true;
+                }
+                Action::ShowLog => log::show(),
                 Action::Pick(w) => shell::pick(hub.clone(), w),
                 Action::Open(s) => {
                     let _ = app.cmd.chore.send(watch::Chore::Open(s));

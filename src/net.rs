@@ -130,12 +130,15 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Ask>) {
                     hub.wake();
                 }
                 Err(()) if tries > 1 => song = Some((s, tries - 1, Instant::now() + Duration::from_secs(12))),
-                Err(()) => {}
+                Err(()) => crate::log::fault("lyrics", 0),
             }
         }
         if sky_due <= Instant::now() {
             let w = (!city.is_empty()).then(|| fetch(&city, &mut at));
             sky_due = Instant::now() + if matches!(w, Some(Err(_))) { Duration::from_secs(60) } else { LONG };
+            if let Some(Err(e)) = &w {
+                crate::log::fault(if e == "No connection" { "weather, no connection" } else if e == "City not found" { "weather, city not found" } else { "weather service" }, 0);
+            }
             hub.lock().weather = w;
             hub.wake();
         }
