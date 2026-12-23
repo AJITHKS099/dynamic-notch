@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.2.0** · 64-bit Windows 10 and 11 · one 2.9 MB setup file
+**Version 1.3.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -43,7 +43,7 @@ To update, run a newer setup file. To remove it, use Windows Settings > Apps. Ad
 
 - **Reminders** are typed in plain words, such as "call mum at 6 pm", "stretch in 20 min" or "stand-up every weekday at 9:30 am". They are in the Widgets tab: press the round middle button twice.
 - **OBS timer:** in OBS, turn on Tools > WebSocket Server Settings > Enable WebSocket server. The port and password are read from OBS's own settings on the same PC.
-- **PC stats** come from Argus while it is open, otherwise from Windows (CPU and RAM only).
+- **PC stats** need no other program: processor, graphics and memory use come from Windows. Temperatures show where the PC shares them. The processor's comes from the mainboard's heat sensor, so it is approximate. If the Argus task manager is installed and open, its more exact values are used.
 - **Quit, or start with Windows:** gear icon, then scroll down.
 - **Memory:** about 15 MB when closed and idle, measured on one PC. It rises while in use.
 
@@ -91,6 +91,9 @@ cargo test              # tests
 - Not signed, and not yet tried on Windows 10 or on a second PC.
 - The OBS timer was tested against a stand-in, not OBS itself.
 - Turning the camera off or on needs a yes from Windows each time, since it switches the device itself. It stays off after a restart, until you turn it on again.
+- Brightness goes below the screen's own minimum: keep going past the mark on the slider and the picture itself gets darker. It ends when you raise the brightness, and after a restart.
+- **Settings > Dim at night** does this by itself, from sunset or at set hours. It darkens over a minute and ends in the morning. It waits while a fullscreen game or film is on, and your own changes stand until the next evening or morning.
+- **Settings > Report a problem** opens a GitHub form with the app and Windows version filled in. Nothing is sent until you post it.
 - Night light is the notch's own, separate from the one in Windows. Scroll over its tile to change the warmth.
 - Focus switches Windows' Do Not Disturb. It has no public interface, so a future Windows update could break it.
 - Battery, Balanced and Performance switch the power plans in Control Panel. If a PC has no plan for one of them, a copy of Windows' own is added.

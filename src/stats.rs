@@ -1,4 +1,4 @@
-//! PC stats from Argus over its local MCP interface, with Windows' own counters as a fallback.
+//! PC stats. From Argus over its local MCP interface where that is open, otherwise from Windows itself.
 
 use crate::state::*;
 use serde_json::{json, Value};
@@ -74,6 +74,7 @@ pub fn parse(reply: &Value) -> Option<Stats> {
         gpu_temp: busy.and_then(|g| f(&g["celsius"])),
         ram: f(&v["memory"]["usedPercent"]),
         argus: true,
+        has_argus: true,
     })
 }
 
@@ -87,9 +88,11 @@ fn times() -> (u64, u64) {
 pub fn run(hub: Arc<Hub>) {
     let mut argus: Option<Argus> = None;
     let mut last = times();
+    let mut own: Option<crate::sensors::Sensors> = None;
     loop {
         if !hub.wants.stats.load(Relaxed) {
             argus = None;
+            own = None;
             std::thread::sleep(Duration::from_millis(300));
             continue;
         }
@@ -106,7 +109,11 @@ pub fn run(hub: Arc<Hub>) {
             let ram = unsafe { GlobalMemoryStatusEx(&mut m) }.ok().map(|_| m.dwMemoryLoad as f32);
             let all = now.1.saturating_sub(last.1) as f32;
             let cpu = (all > 0.0).then(|| 100.0 * (1.0 - now.0.saturating_sub(last.0) as f32 / all));
-            Stats { cpu, ram, ..Default::default() }
+            if own.is_none() {
+                own = crate::sensors::Sensors::open();
+            }
+            let (gpu, gpu_temp, cpu_temp) = own.as_ref().map(|o| o.read()).unwrap_or_default();
+            Stats { cpu, cpu_temp, gpu, gpu_temp, ram, argus: false, has_argus: exe().exists() }
         });
         last = now;
         hub.lock().stats = st;
@@ -127,7 +134,7 @@ mod tests {
         let t = r#"{"cpu":{"usagePercent":14.8,"packageCelsius":55.0},"memory":{"usedPercent":63.4},
           "gpus":[{"usagePercent":19.6,"celsius":null},{"usagePercent":0.0,"celsius":51.9}]}"#;
         let s = parse(&reply(t, false)).unwrap();
-        assert_eq!(s, Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true });
+        assert_eq!(s, Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true, has_argus: true });
     }
 
     #[test]

@@ -68,12 +68,44 @@ pub fn overlay(cx: &mut Cx) {
         cx.c.keep_clips = i == 1;
         cx.v.clips_at = Some(std::time::Instant::now());
     }
+    let hours = widgets::NIGHTS.map(|(a, b)| {
+        let t = |h: i32| {
+            let (t, half) = widgets::hm(h as u16, 0, c.clock24);
+            format!("{t} {half}").trim_end().to_string()
+        };
+        format!("{} to {}", t(a), t(b))
+    });
+    let about = if c.city.is_empty() { "Slowly darkens the picture. Without a weather city, sunset is 6:30 PM." } else { "Slowly darkens the picture, and brings it back in the morning." };
+    if let Some(i) = row(cx, view, &mut y, 14, "Dim at night", about, &["Off", "Sunset to sunrise", &hours[0], &hours[1]], c.dim_at) {
+        cx.c.dim_at = i;
+        crate::log::count("dim at night", i as i64);
+    }
+    if c.dim_at > 0 {
+        if let Some(i) = row(cx, view, &mut y, 15, "How dim", "You can still move the brightness slider at any time.", &["A little", "Medium", "A lot"], c.dim_by) {
+            cx.c.dim_by = i;
+        }
+    }
     let on = c.log == Some(true);
-    let opts: &[&str] = if on { &["Off", "On", "Show the file"] } else { &["Off", "On"] };
-    match row(cx, view, &mut y, 13, "Problem log", "No personal information, and only to improve the app. Off deletes it.", opts, on as usize) {
-        Some(2) => cx.act.push(Action::ShowLog),
-        Some(i) => consent::answer(cx, i == 1),
-        None => {}
+    let sends = crate::log::can_send();
+    let (opts, cur): (&[&str], usize) = match (sends, on) {
+        (true, true) => (&["Off", "Keep it here", "Send it weekly", "Show the file"], 1 + (c.send == Some(true)) as usize),
+        (true, false) => (&["Off", "Keep it here", "Send it weekly"], 0),
+        (false, true) => (&["Off", "On", "Show the file"], 1),
+        (false, false) => (&["Off", "On"], 0),
+    };
+    if let Some(i) = row(cx, view, &mut y, 13, "Problem log", "No personal information, and only to improve the app. Off deletes it.", opts, cur) {
+        if on && i == opts.len() - 1 {
+            cx.act.push(Action::ShowLog);
+        } else {
+            consent::answer(cx, i > 0, sends.then_some(i == 2));
+        }
+    }
+    let about = if on { "Opens a form on GitHub, and shows the log so that you can attach it." } else { "Opens a form on GitHub. Nothing is sent until you post it." };
+    if row(cx, view, &mut y, 16, "Report a problem", about, &["Open the form"], 9).is_some() {
+        cx.act.push(Action::Open(crate::log::form()));
+        if on {
+            cx.act.push(Action::ShowLog);
+        }
     }
     let auto = cx.v.autostart as usize;
     if let Some(i) = row(cx, view, &mut y, 6, "Start with Windows", "Open the notch when you sign in.", &["Off", "On"], auto) {

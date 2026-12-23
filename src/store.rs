@@ -53,8 +53,14 @@ pub struct Config {
     pub warmth: f32,
     /// Words that follow the song: 0 off, 1 in the panel, 2 on the closed notch too.
     pub lyrics: usize,
+    /// Dim the screen at night: 0 off, 1 from sunset to sunrise, then the hours in `widgets::NIGHTS`.
+    pub dim_at: usize,
+    /// How far, as an index into `widgets::DIMS`.
+    pub dim_by: usize,
     /// May a log be kept? None until the person has answered.
     pub log: Option<bool>,
+    /// May that log be sent to the developer? None until answered.
+    pub send: Option<bool>,
     pub reminders: Vec<crate::remind::Reminder>,
 }
 
@@ -85,7 +91,10 @@ impl Default for Config {
             camera_off: false,
             warmth: 0.5,
             lyrics: 2,
+            dim_at: 0,
+            dim_by: 1,
             log: None,
+            send: None,
             reminders: vec![],
         }
     }

@@ -23,6 +23,13 @@ fn html(s: &str) -> String {
 
 /// HTTPS GET through WinHTTP, with its normal certificate checks.
 pub fn download(host: &str, path: &str) -> windows::core::Result<Vec<u8>> {
+    ask(host, 443, path, None).map(|r| r.1)
+}
+/// Sends the text and gives the answer's status. Encrypted, except to this PC itself in tests.
+pub fn upload(host: &str, port: u16, path: &str, text: &str) -> windows::core::Result<u32> {
+    ask(host, port, path, Some(text.as_bytes())).map(|r| r.0)
+}
+fn ask(host: &str, port: u16, path: &str, body: Option<&[u8]>) -> windows::core::Result<(u32, Vec<u8>)> {
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -33,17 +40,22 @@ pub fn download(host: &str, path: &str) -> windows::core::Result<Vec<u8>> {
     unsafe {
         let ses = own(WinHttpOpen(w!("dynamic-notch"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(ses.0, 8000, 8000, 8000, 8000)?;
-        let con = own(WinHttpConnect(ses.0, &HSTRING::from(host), 443, 0))?;
-        let req = own(WinHttpOpenRequest(con.0, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        WinHttpSendRequest(req.0, None, None, 0, 0, 0)?;
+        let con = own(WinHttpConnect(ses.0, &HSTRING::from(host), port, 0))?;
+        let secure = if cfg!(debug_assertions) && host == "127.0.0.1" { WINHTTP_OPEN_REQUEST_FLAGS(0) } else { WINHTTP_FLAG_SECURE };
+        let req = own(WinHttpOpenRequest(con.0, if body.is_some() { w!("POST") } else { w!("GET") }, &HSTRING::from(path), None, None, std::ptr::null(), secure))?;
+        let n = body.map_or(0, |b| b.len() as u32);
+        let kind: Vec<u16> = "Content-Type: text/plain; charset=utf-8".encode_utf16().collect();
+        WinHttpSendRequest(req.0, body.map(|_| &kind[..]), body.filter(|b| !b.is_empty()).map(|b| b.as_ptr() as _), n, n, 0)?;
         WinHttpReceiveResponse(req.0, std::ptr::null_mut())?;
+        let (mut status, mut size) = (0u32, 4u32);
+        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut status as *mut _ as _), &mut size, std::ptr::null_mut())?;
         let mut out = vec![];
         let mut buf = [0u8; 8192];
         loop {
             let mut n = 0;
             WinHttpReadData(req.0, buf.as_mut_ptr() as _, buf.len() as u32, &mut n)?;
             if n == 0 || out.len() > 1_000_000 {
-                return Ok(out);
+                return Ok((status, out));
             }
             out.extend(&buf[..n as usize]);
         }

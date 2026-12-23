@@ -102,10 +102,32 @@ pub fn controls(cx: &mut Cx) {
     }
 }
 
+/// The brightness slider's lowest part darkens the picture, for less than the screen's own minimum.
+const FLOOR: f32 = 0.27;
+
+/// Where the slider stands.
+fn place(level: f32, dim: f32) -> f32 {
+    if dim > 0.0 { FLOOR * (1.0 - dim) } else { FLOOR + (1.0 - FLOOR) * level }
+}
+/// The screen's own level, and the extra dimming.
+fn split(p: f32) -> (f32, f32) {
+    (((p - FLOOR) / (1.0 - FLOOR)).max(0.0), (1.0 - p / FLOOR).max(0.0))
+}
+/// A step of the wheel. It rests at the screen's minimum, so that nobody goes below by accident.
+fn turn(p: f32, by: f32) -> f32 {
+    let to = (p + by).clamp(0.0, 1.0);
+    if (p - FLOOR) * (to - FLOOR) < -1e-6 { FLOOR } else { to }
+}
+
+fn look(cx: &Cx) -> crate::night::Look {
+    crate::night::Look { night: cx.c.night, warmth: cx.c.warmth, mono: cx.c.mono, dim: cx.v.dim, slow: false }
+}
+
 fn tiles(cx: &mut Cx) {
     let (sys, au) = (cx.s.sys.clone(), cx.s.audio.clone());
     // Tall sliders.
-    for (i, (level, icon)) in [(sys.brightness, icons::SUN), (Some(au.volume), if au.muted { icons::VOLUME_OFF } else { icons::VOLUME })].into_iter().enumerate() {
+    let sun = if cx.v.dim > 0.0 { icons::MOON } else { icons::SUN };
+    for (i, (level, icon)) in [(sys.brightness.map(|b| place(b, cx.v.dim)), sun), (Some(au.volume), if au.muted { icons::VOLUME_OFF } else { icons::VOLUME })].into_iter().enumerate() {
         let b = r(30.0 + 120.0 * i as f32, 52.0, 105.0, 223.0);
         let id = ("tall", i);
         let h = cx.ui.hit(id, b);
@@ -120,13 +142,24 @@ fn tiles(cx: &mut Cx) {
         let base = if cx.ui.now - at < 1.5 { wish } else { level };
         let mut v = h.held.then(|| (1.0 - (cx.ui.inp.y - b.y) / b.h).clamp(0.0, 1.0));
         if h.hover && cx.ui.inp.wheel != 0.0 {
-            v = Some((base + cx.ui.inp.wheel * 0.05).clamp(0.0, 1.0));
+            let by = cx.ui.inp.wheel * 0.05;
+            v = Some(if i == 0 { turn(base, by) } else { (base + by).clamp(0.0, 1.0) });
         }
         if let Some(v) = v {
             // Brightness is set on letting go (see `bright`); volume follows along.
             if i == 0 {
                 if !h.held || cx.ui.inp.released {
-                    let _ = cx.cmd.bright.send(crate::bright::Want::Level(v, h.held));
+                    let _ = cx.cmd.bright.send(crate::bright::Want::Level(split(v).0, h.held));
+                }
+                // The extra dimming is ours, and quick enough to follow the hand.
+                let dim = split(v).1;
+                if dim != cx.v.dim {
+                    if cx.v.dim == 0.0 {
+                        cx.v.dim_from = f32::MAX;
+                        crate::log::used("dimmed below the minimum");
+                    }
+                    cx.v.dim = dim;
+                    let _ = cx.cmd.night.send(look(cx));
                 }
             } else if (v - wish).abs() >= 0.004 || at == 0.0 || cx.ui.inp.released {
                 let _ = cx.cmd.audio.send(AudioCmd::Volume(v));
@@ -144,14 +177,22 @@ fn tiles(cx: &mut Cx) {
         cx.ui.g.unclip();
         let ink = |edge: f32| if y < edge { DARK } else { FG };
         cx.ui.g.icon(icon, b.cx(), b.y + b.h - 32.0, 32.0, ink(b.y + b.h - 32.0));
-        cx.ui.g.text(&format!("{}%", (to * 100.0).round()), r(b.x, b.y + 12.0, b.w, 32.0), M20, ink(b.y + 28.0), Al::C);
+        let mut words = format!("{}%", (to * 100.0).round());
+        if i == 0 {
+            let (level, dim) = split(to);
+            words = if dim > 0.0 { format!("-{}%", (dim * 100.0).round().max(1.0)) } else { format!("{}%", (level * 100.0).round()) };
+            // Marks where the screen's own range ends.
+            let m = b.y + b.h * (1.0 - FLOOR);
+            cx.ui.g.rect(r(b.cx() - 14.0, m - 1.0, 28.0, 2.0), 1.0, ink(m).a(0.3));
+        }
+        cx.ui.g.text(&words, r(b.x, b.y + 12.0, b.w, 32.0), M20, ink(b.y + 28.0), Al::C);
     }
     let onoff = |v: Option<bool>| v.map_or("Not found", |v| if v { "On" } else { "Off" }).to_string();
     // Scrolling over the night light makes it warmer or cooler.
     let over = r(580.0, 52.0, 140.0, 104.0).has(cx.ui.inp.x, cx.ui.inp.y);
     if over && cx.c.night && cx.ui.inp.wheel != 0.0 {
         cx.c.warmth = (cx.c.warmth + cx.ui.inp.wheel * 0.05).clamp(0.0, 1.0);
-        let _ = cx.cmd.night.send((true, cx.c.warmth, cx.c.mono));
+        let _ = cx.cmd.night.send(look(cx));
     }
     let night = match (cx.c.night, over) {
         (true, true) => format!("Scroll: {:.0}%", cx.c.warmth * 100.0),
@@ -202,7 +243,7 @@ fn tiles(cx: &mut Cx) {
                 2 => {
                     cx.c.night = !cx.c.night;
                     crate::log::used("switched the night light");
-                    let _ = cx.cmd.night.send((cx.c.night, cx.c.warmth, cx.c.mono));
+                    let _ = cx.cmd.night.send(look(cx));
                 }
                 3 => {
                     if let Some(f) = sys.focus {
@@ -217,7 +258,7 @@ fn tiles(cx: &mut Cx) {
                 _ => {
                     cx.c.mono = !cx.c.mono;
                     crate::log::used("switched black and white");
-                    let _ = cx.cmd.night.send((cx.c.night, cx.c.warmth, cx.c.mono));
+                    let _ = cx.cmd.night.send(look(cx));
                 }
             }
         }
@@ -400,5 +441,21 @@ pub fn calls(cx: &mut Cx) {
     }
     if let Some(app) = &cx.s.sys.camera_app {
         cx.ui.g.text(&format!("{app} is filming"), r(526.0, 257.0, 194.0, 50.0), T20, GREEN, Al::L);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_slider_goes_below_the_minimum() {
+        for (level, dim) in [(1.0, 0.0), (0.4, 0.0), (0.0, 0.0), (0.0, 0.5), (0.0, 1.0)] {
+            let (a, b) = split(place(level, dim));
+            assert!((a - level).abs() < 1e-5 && (b - dim).abs() < 1e-5, "{level} {dim}: {a} {b}");
+        }
+        assert_eq!(turn(FLOOR + 0.02, -0.05), FLOOR, "rests at the minimum");
+        assert!(turn(FLOOR, -0.05) < FLOOR);
+        assert_eq!(turn(FLOOR - 0.02, 0.05), FLOOR, "and on the way up");
+        assert_eq!(split(FLOOR), (0.0, 0.0));
     }
 }

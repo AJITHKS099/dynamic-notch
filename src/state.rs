@@ -77,6 +77,8 @@ pub struct Stats {
     pub gpu_temp: Option<f32>,
     pub ram: Option<f32>,
     pub argus: bool,
+    /// Argus is installed, whether open or not.
+    pub has_argus: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,7 +164,7 @@ pub struct Cmds {
     pub sys: Sender<SysCmd>,
     pub bright: Sender<crate::bright::Want>,
     /// Night light: on, and how warm. Then black and white.
-    pub night: Sender<(bool, f32, bool)>,
+    pub night: Sender<crate::night::Look>,
     pub near: Sender<crate::near::Ask>,
     pub ask: Sender<Ask>,
     pub thumb: Sender<PathBuf>,

@@ -58,18 +58,35 @@ pub fn zones() -> &'static Zones {
 }
 
 /// Minutes after midnight here, or at the weather's place, and that day's sunrise and sunset.
-fn here(cx: &Cx) -> (i32, (i32, i32)) {
+fn here(s: &Shared, pretend: Option<i32>) -> (i32, (i32, i32)) {
     let (h, m, _) = local_time();
-    let m = cx.v.pretend.unwrap_or(h as i32 * 60 + m as i32);
+    let m = pretend.unwrap_or(h as i32 * 60 + m as i32);
     // The weather's sun is right for this PC too when both keep the same time.
-    match &cx.s.weather {
-        Some(Ok(w)) if (there(cx, w) - m).abs() < 3 => (m, w.sun),
+    match &s.weather {
+        Some(Ok(w)) if (there(pretend, w) - m).abs() < 3 => (m, w.sun),
         _ => (m, (375, 1110)),
     }
 }
-fn there(cx: &Cx, w: &Weather) -> i32 {
+/// The hours to choose from for dimming at night.
+pub const NIGHTS: [(i32, i32); 2] = [(21, 7), (23, 7)];
+/// How far below the screen's minimum: a little, medium, a lot.
+pub const DIMS: [f32; 3] = [0.3, 0.6, 0.9];
+
+fn within(m: i32, (from, to): (i32, i32)) -> bool {
+    m >= from || m < to
+}
+/// Is it time to dim the screen?
+pub fn dark(s: &Shared, pretend: Option<i32>, mode: usize) -> bool {
+    let (m, (rise, set)) = here(s, pretend);
+    match mode {
+        0 => false,
+        1 => within(m, (set, rise)),
+        n => NIGHTS.get(n - 2).is_some_and(|(a, b)| within(m, (a * 60, b * 60))),
+    }
+}
+fn there(pretend: Option<i32>, w: &Weather) -> i32 {
     let utc = crate::clipboard::now() as i64;
-    cx.v.pretend.unwrap_or(((utc + w.offset).rem_euclid(86_400) / 60) as i32)
+    pretend.unwrap_or(((utc + w.offset).rem_euclid(86_400) / 60) as i32)
 }
 
 fn world(key: &str) -> Option<(u16, u16)> {
@@ -112,7 +129,7 @@ pub fn draw(cx: &mut Cx) {
 }
 
 fn time(cx: &mut Cx) {
-    let (now, sun) = here(cx);
+    let (now, sun) = here(cx.s, cx.v.pretend);
     sky::lake(cx, A, now, sun);
     let (h, m, d) = local_time();
     // Sample pictures show the time their sky has.
@@ -215,7 +232,7 @@ fn weather(cx: &mut Cx) {
     let ok = match &w {
         Some(Ok(w)) if !cx.v.city_edit => w.clone(),
         _ => {
-            let (now, sun) = here(cx);
+            let (now, sun) = here(cx.s, cx.v.pretend);
             sky::weather(cx, C, now, sun, 2, 20.0);
             let s = match &w {
                 Some(Err(e)) => e.as_str(),
@@ -242,7 +259,7 @@ fn weather(cx: &mut Cx) {
             return;
         }
     };
-    sky::weather(cx, C, there(cx, &ok), ok.sun, ok.code, ok.temp);
+    sky::weather(cx, C, there(cx.v.pretend, &ok), ok.sun, ok.code, ok.temp);
     cx.ui.g.text(&format!("{}°", ok.temp.round()), r(50.0, 212.0, 170.0, 66.0), St(52.0, 600, false), FG, Al::L);
     let name = if ok.day && ok.code <= 1 { "Sunny" } else { crate::net::sky(ok.code) };
     cx.ui.g.text(&format!("{name} · {}", ok.place), r(52.0, 294.0, 186.0, 34.0), T20, FG, Al::L);
@@ -301,12 +318,19 @@ fn stats(cx: &mut Cx) {
             cx.ui.g.rect(r(52.0, y + 34.0, (w * p).max(7.0), 7.0), 3.5, hex(col));
         }
     }
-    if !s.argus && s.cpu.is_some() {
+    // Many PCs keep the processor's temperature from ordinary programs.
+    if s.argus || s.cpu.is_none() || s.cpu_temp.is_some() {
+        return;
+    }
+    let line = r(52.0, 303.0, 300.0, 26.0);
+    if s.has_argus {
         let h = cx.ui.hit(("argus", 0), r(48.0, 300.0, 300.0, 30.0));
-        cx.ui.g.text("Open Argus for GPU and temperatures", r(52.0, 303.0, 300.0, 26.0), St(17.0, 400, false), DIM.mix(FG, h.t), Al::L);
+        cx.ui.g.text("Open Argus for the CPU temperature", line, St(17.0, 400, false), DIM.mix(FG, h.t), Al::L);
         if h.clicked {
             cx.act.push(Action::Open(crate::stats::exe().to_string_lossy().into_owned()));
         }
+    } else {
+        cx.ui.g.text("CPU temperature: not shared by this PC", line, St(17.0, 400, false), DIM, Al::L);
     }
 }
 
@@ -351,6 +375,16 @@ fn timer(cx: &mut Cx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn night_runs_across_midnight() {
+        let s = Shared::default();
+        let at = |mode, h: i32, m: i32| dark(&s, Some(h * 60 + m), mode);
+        assert!(!at(0, 2, 0), "off");
+        assert!(at(1, 18, 30) && at(1, 6, 14) && !at(1, 6, 15) && !at(1, 18, 29), "no city: a usual day");
+        assert!(at(2, 21, 0) && at(2, 0, 0) && at(2, 6, 59) && !at(2, 7, 0) && !at(2, 20, 59));
+        assert!(at(3, 23, 0) && !at(3, 22, 59) && !at(9, 23, 0));
+    }
+
     #[test]
     fn hours() {
         assert_eq!(hm(0, 5, false), ("12:05".into(), "AM"));

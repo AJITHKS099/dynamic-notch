@@ -177,6 +177,36 @@ impl App {
         cx.ui.leave(b.x, b.y);
     }
 
+    /// Dims at night and ends it in the morning. In between, the person's own changes stand.
+    pub fn schedule(&mut self) {
+        let set = (self.cfg.dim_at, self.cfg.dim_by);
+        let night = views::widgets::dark(&self.hub.lock(), self.view.pretend, set.0);
+        let Some((dim, slow)) = dusk(&mut self.view.dusk, set, night) else { return };
+        if dim == self.view.dim {
+            return;
+        }
+        if self.view.dim == 0.0 {
+            self.view.dim_from = f32::MAX;
+        }
+        self.view.dim = dim;
+        let c = &self.cfg;
+        let _ = self.cmd.night.send(crate::night::Look { night: c.night, warmth: c.warmth, mono: c.mono, dim, slow });
+    }
+
+    /// Ends the extra dimming when the screen is made brighter elsewhere, such as with the keyboard.
+    fn undim(&mut self) {
+        if self.view.dim == 0.0 {
+            return;
+        }
+        let Some(b) = self.hub.lock().sys.brightness else { return };
+        if b > self.view.dim_from + 0.015 && self.ui.now - self.view.want[0].1 > 4.0 {
+            self.view.dim = 0.0;
+            let c = &self.cfg;
+            let _ = self.cmd.night.send(crate::night::Look { night: c.night, warmth: c.warmth, mono: c.mono, dim: 0.0, slow: false });
+        }
+        self.view.dim_from = self.view.dim_from.min(b);
+    }
+
     /// Draws everything except starting and presenting the frame. Returns actions to carry out.
     pub fn draw(&mut self) -> Vec<Action> {
         let mut act = vec![];
@@ -196,6 +226,7 @@ impl App {
                 self.set_open(true);
             }
         }
+        self.undim();
         let gliding = self.motion();
         self.ui.moving |= gliding;
         self.ui.g.glide = gliding;
@@ -378,5 +409,39 @@ impl App {
         let grown = r(b.x - 14.0, -5.0, b.w + 28.0, b.y + b.h + 19.0);
         let o = OVERLAY;
         grown.has(x, y) || (self.view.settings && r(WIN_W / 2.0 - W / 2.0 + o.x, o.y, o.w, o.h + 24.0).has(x, y))
+    }
+}
+
+/// What the night dimming should do now, if anything: how far to dim, and whether to take its time.
+fn dusk(state: &mut (Option<bool>, (usize, usize), bool), set: (usize, usize), night: bool) -> Option<(f32, bool)> {
+    let (was, old, ours) = *state;
+    let was = was.filter(|_| set == old);
+    if was == Some(night) {
+        return None;
+    }
+    *state = (Some(night), set, night);
+    match night {
+        true => Some((views::widgets::DIMS[set.1.min(2)], was.is_some())),
+        false => ours.then_some((0.0, was.is_some())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn night_dimming_acts_only_when_something_changes() {
+        let mut s = (None, (0, 0), false);
+        assert_eq!(dusk(&mut s, (2, 1), false), None, "started by day");
+        assert_eq!(dusk(&mut s, (2, 1), true), Some((0.6, true)), "evening, slowly");
+        assert_eq!(dusk(&mut s, (2, 1), true), None, "own changes stand");
+        assert_eq!(dusk(&mut s, (2, 2), true), Some((0.9, false)), "chosen in the settings, at once");
+        assert_eq!(dusk(&mut s, (2, 2), false), Some((0.0, true)), "morning");
+        assert_eq!(dusk(&mut s, (2, 2), false), None);
+        dusk(&mut s, (2, 2), true);
+        assert_eq!(dusk(&mut s, (0, 2), false), Some((0.0, false)), "switched off at night");
+        let mut s = (None, (0, 0), false);
+        assert_eq!(dusk(&mut s, (2, 1), true), Some((0.6, false)), "started at night");
     }
 }

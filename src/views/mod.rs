@@ -14,7 +14,7 @@ mod season;
 mod settings;
 mod shelf;
 mod sky;
-mod widgets;
+pub mod widgets;
 
 pub use idle::{idle, idle_width};
 pub use season::season;
@@ -102,8 +102,8 @@ pub enum Action {
     Share(Vec<PathBuf>),
     Layout,
     Autostart(bool),
-    /// The answer to whether a log may be kept.
-    Log(bool),
+    /// The answer to whether a log may be kept, and sent.
+    Log(bool, bool),
     ShowLog,
     Collapse,
     Quit,
@@ -152,6 +152,12 @@ pub struct View {
     pub reminded: Option<std::time::Instant>,
     /// Values just asked for on the tall sliders, and when.
     pub want: [(f32, f64); 2],
+    /// How far the picture is dimmed below the screen's minimum, 0 to 1. Not kept over a restart, so that one always helps.
+    pub dim: f32,
+    /// The screen's own level while dimmed.
+    pub dim_from: f32,
+    /// The night dimming's own state: whether it was night at the last look, the settings then, and whether it dimmed.
+    pub dusk: (Option<bool>, (usize, usize), bool),
     /// The clipboard history changed and has yet to be stored.
     pub clips_at: Option<std::time::Instant>,
     /// A made-up time of day for sample pictures.
@@ -173,7 +179,7 @@ pub struct View {
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
     }
 }
 
@@ -187,7 +193,7 @@ impl View {
 
 /// Panel height, with room for the words when the song has them.
 pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
-    if c.log.is_none() {
+    if consent::open(c) {
         return consent::HEIGHT;
     }
     let words = tab == Tab::Music && c.lyrics > 0 && lyrics::words(s).is_some();
@@ -275,7 +281,7 @@ pub fn header(cx: &mut Cx) {
 }
 
 pub fn body(cx: &mut Cx, tab: Tab) {
-    if cx.c.log.is_none() {
+    if consent::open(cx.c) {
         return consent::draw(cx);
     }
     match tab {

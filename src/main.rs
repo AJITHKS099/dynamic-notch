@@ -21,6 +21,7 @@ mod obs;
 #[cfg(debug_assertions)]
 mod perf;
 mod remind;
+mod sensors;
 mod shell;
 mod snapshot;
 mod state;
@@ -258,12 +259,12 @@ fn run() -> Result<()> {
     }
     let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore };
     if cfg.night || cfg.mono {
-        let _ = cmd.night.send((cfg.night, cfg.warmth, cfg.mono));
+        let _ = cmd.night.send(night::Look { night: cfg.night, warmth: cfg.warmth, mono: cfg.mono, dim: 0.0, slow: false });
     }
     let mut saved = cfg.clone();
     let mut app = App::new(gfx::Gfx::new(Some(hwnd), ww as u32, wh as u32, z)?, hub.clone(), cmd, cfg);
     app.view.autostart = shell::autostart();
-    log::init(app.cfg.log);
+    log::init(app.cfg.log, app.cfg.send);
     let (mut slow, mut worst, mut shown) = (0i64, 0f32, false);
     unsafe {
         let _ = AddClipboardFormatListener(hwnd);
@@ -503,6 +504,10 @@ fn run() -> Result<()> {
                 }
             }
             app.remind(hidden);
+            // Not in the middle of a game or a film.
+            if !hidden {
+                app.schedule();
+            }
             dirty = true;
         }
         if app.open || app.ui.moving {
@@ -646,8 +651,8 @@ fn run() -> Result<()> {
                     app.view.phone = app.view.share.is_some();
                     app.view.share_failed = !app.view.phone;
                 }
-                Action::Log(yes) => {
-                    log::allow(yes);
+                Action::Log(keep, send) => {
+                    log::allow(keep, send);
                     dirty = true;
                 }
                 Action::ShowLog => log::show(),

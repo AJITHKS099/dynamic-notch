@@ -14,6 +14,22 @@ use windows::Win32::UI::Magnification::*;
 
 type Ramp = [u16; 768];
 
+/// How the whole screen should look. `dim` runs 0 to 1 and goes below the backlight's own lowest level.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub night: bool,
+    pub warmth: f32,
+    pub mono: bool,
+    pub dim: f32,
+    /// Dims over a minute, for when nobody asked just now.
+    pub slow: bool,
+}
+
+/// What is left of the picture. Never so little that the way back could not be found.
+fn left(dim: f32) -> f32 {
+    1.0 - 0.65 * dim.clamp(0.0, 1.0)
+}
+
 /// How much red, green and blue remain. `s` fades the effect in; `warmth` runs 0 to 1.
 fn gains(s: f32, warmth: f32) -> [f32; 3] {
     let k = 5500.0 - 2000.0 * warmth.clamp(0.0, 1.0);
@@ -93,7 +109,15 @@ fn colours(g: [f32; 3], grey: f32) -> [f32; 25] {
     m
 }
 fn magnify(g: [f32; 3], grey: f32) -> bool {
-    unsafe { MagSetFullscreenColorEffect(&MAGCOLOREFFECT { transform: colours(g, grey) }) }.as_bool()
+    let ok = unsafe { MagSetFullscreenColorEffect(&MAGCOLOREFFECT { transform: colours(g, grey) }) }.as_bool();
+    // Windows tells only the thread that set it.
+    #[cfg(test)]
+    {
+        let mut e = MAGCOLOREFFECT::default();
+        let _ = unsafe { MagGetFullscreenColorEffect(&mut e) };
+        *tests::SHOWN.lock().unwrap() = e.transform.to_vec();
+    }
+    ok
 }
 
 /// Warms every screen. False when a screen refused.
@@ -124,32 +148,34 @@ pub fn restore() {
     }
 }
 
-/// Follows (night light, warmth, black and white), fading between them.
-pub fn run(rx: Receiver<(bool, f32, bool)>) {
+/// Follows what is asked for, fading from one look to the next.
+pub fn run(rx: Receiver<Look>) {
     let (mut s, mut to, mut warmth) = (0.0f32, 0.0f32, 0.5f32);
     let (mut grey, mut grey_to) = (0.0f32, 0.0f32);
+    let (mut dim, mut dim_to, mut slow) = (0.0f32, 0.0f32, false);
     // `lens`: the night light goes through Windows' magnifier too. `open`: that magnifier is in use.
     let (mut lens, mut open) = (false, false);
     let mut first = true;
-    let step = |v: f32, to: f32| if v < to { (v + 0.04).min(to) } else { (v - 0.04).max(to) };
+    let step = |v: f32, to: f32, by: f32| if v < to { (v + by).min(to) } else { (v - by).max(to) };
     loop {
         // Games and drivers sometimes reset the tables, so they are looked after while it is on.
-        let wait = if s != to || grey != grey_to { Duration::from_millis(16) } else { Duration::from_secs(if to > 0.0 { 2 } else { 86_400 }) };
+        let wait = if s != to || grey != grey_to || (dim != dim_to && !slow) { Duration::from_millis(16) } else if dim != dim_to { Duration::from_millis(66) } else { Duration::from_secs(if to > 0.0 { 2 } else { 86_400 }) };
         match rx.recv_timeout(wait) {
             Err(RecvTimeoutError::Disconnected) => return,
             Ok(mut m) => {
                 while let Ok(n) = rx.try_recv() {
                     m = n;
                 }
-                (to, warmth, grey_to) = (m.0 as i32 as f32, m.1, m.2 as i32 as f32);
-                if first && m.0 {
+                (to, warmth, grey_to, dim_to) = (m.night as i32 as f32, m.warmth, m.mono as i32 as f32, m.dim);
+                slow = m.slow;
+                if first && m.night {
                     first = false;
                     lens = any_hdr();
                 }
             }
             Err(_) => {}
         }
-        (s, grey) = (step(s, to), step(grey, grey_to));
+        (s, grey, dim) = (step(s, to, 0.04), step(grey, grey_to, 0.04), step(dim, dim_to, if slow { 0.001 } else { 0.04 }));
         if !lens {
             if s == 0.0 && to == 0.0 {
                 restore();
@@ -158,14 +184,14 @@ pub fn run(rx: Receiver<(bool, f32, bool)>) {
                 lens = true;
             }
         }
-        let used = grey > 0.0 || (lens && s > 0.0);
+        let used = grey > 0.0 || dim > 0.0 || (lens && s > 0.0);
         if used && !open {
             open = unsafe { MagInitialize() }.as_bool();
         }
         if open {
-            magnify(if lens { gains(s, warmth) } else { [1.0; 3] }, grey);
+            magnify(if lens { gains(s, warmth) } else { [1.0; 3] }.map(|v| v * left(dim)), grey);
             // Let go when nothing is left to change, so that games draw straight to the screen again.
-            if !used && s == to && grey == grey_to {
+            if !used && s == to && grey == grey_to && dim == dim_to {
                 open = !unsafe { MagUninitialize() }.as_bool();
             }
         }
@@ -175,6 +201,10 @@ pub fn run(rx: Receiver<(bool, f32, bool)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    pub static SHOWN: Mutex<Vec<f32>> = Mutex::new(vec![]);
+    /// There is one screen, so tests that change it take turns.
+    static SCREEN: Mutex<()> = Mutex::new(());
+
     #[test]
     fn grey_treats_every_colour_alike() {
         let m = colours([1.0; 3], 0.0);
@@ -190,6 +220,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_black_and_white_comes_and_goes() {
+        let _turn = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         let read = || {
             let mut e = MAGCOLOREFFECT::default();
             unsafe { MagGetFullscreenColorEffect(&mut e) }.as_bool().then_some(e.transform)
@@ -202,6 +233,36 @@ mod tests {
         assert!(magnify([1.0; 3], 0.0));
         assert_eq!(read().unwrap(), was);
         assert!(unsafe { MagUninitialize() }.as_bool());
+    }
+
+    #[test]
+    fn the_dimmest_can_still_be_read() {
+        assert_eq!(left(0.0), 1.0);
+        assert!(left(1.0) > 0.3 && left(9.0) == left(1.0));
+    }
+
+    /// Runs the real thing: dims, dims with black and white, and goes back to exactly as before.
+    #[test]
+    #[ignore]
+    fn live_dimming_comes_and_goes() {
+        let _turn = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || run(rx));
+        let look = Look { night: false, warmth: 0.5, mono: false, dim: 1.0, slow: false };
+        for (l, g, grey) in [(look, left(1.0), 0.0), (Look { mono: true, dim: 0.5, ..look }, left(0.5), 1.0), (Look { dim: 0.0, ..look }, 1.0, 0.0)] {
+            tx.send(l).unwrap();
+            std::thread::sleep(Duration::from_millis(900));
+            let (a, b) = (SHOWN.lock().unwrap().clone(), colours([g; 3], grey));
+            assert!((0..25).all(|i| (a[i] - b[i]).abs() < 0.001), "{l:?} {a:?}");
+        }
+        tx.send(Look { slow: true, ..look }).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        let a = SHOWN.lock().unwrap()[0];
+        assert!(a < 1.0 && a > 0.98, "slowly: {a}");
+        tx.send(Look { dim: 0.0, ..look }).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(tx);
+        t.join().unwrap();
     }
 
     #[test]
@@ -219,6 +280,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_night_light_comes_and_goes() {
+        let _turn = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         let see = || screens().into_iter().map(|n| with_dc(&n, get)).collect::<Vec<_>>();
         let was = see();
         for w in [0.0, 0.5, 1.0] {

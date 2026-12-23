@@ -60,7 +60,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         s.media = Some(Media { title: "Neon Harbor".into(), artist: "Kavi Rao".into(), playing: true, pos: 98.0, at: Instant::now(), len: 213.0, soft: Some(art.shrink(10, 5)), accent: art.accent(), art: Some(art.clone()) });
         s.audio = Audio { volume: 0.7, has_mic: true, out_name: "Speakers".into(), mic_name: "Microphone".into(), out_level: 0.12, mic_level: 0.14, bands: [0.9, 0.7, 0.45, 0.3, 0.1], ..Default::default() };
         s.sys = System { brightness: Some(1.0), wifi: Some(true), bluetooth: Some(true), battery: Some((100, true)), power: Some(2), focus: Some(false), call: None, mic: Access::Allowed, camera: Some(Access::Allowed), camera_app: None };
-        s.stats = Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true };
+        s.stats = Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true, has_argus: true };
         s.weather = Some(Ok(Weather { temp: 20.0, hi: 20.0, lo: 15.0, code: 0, day: true, place: "London".into(), country: "GB".into(), offset: 0, sun: (375, 1110) }));
     }
     let (media, _a) = channel();
@@ -196,6 +196,11 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         hub.lock().sys.bluetooth = Some(true);
         app.view.near = None;
     }
+    (app.view.tab, app.view.page) = (Tab::Widgets, 1);
+    hub.lock().stats = Stats { cpu: Some(14.8), gpu: Some(19.6), ram: Some(63.4), ..Default::default() };
+    app.settle();
+    shot(&mut app, "18-stats-no-sensor")?;
+    app.view.page = 0;
     app.view.tab = Tab::Music;
     app.cfg.log = None;
     app.settle();
@@ -203,8 +208,11 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     app.cfg.log = Some(true);
     app.view.settings = true;
     app.settle();
-    app.ui.scroll.insert("settings", (1060.0, 1060.0));
-    shot(&mut app, "17-consent-settings")?;
+    // The first picture finds out how long the list is.
+    for _ in 0..2 {
+        app.ui.scroll.insert("settings", (1330.0, 1330.0));
+        shot(&mut app, "17-consent-settings")?;
+    }
     app.view.settings = false;
     app.settle();
     app.cfg.log = Some(false);
