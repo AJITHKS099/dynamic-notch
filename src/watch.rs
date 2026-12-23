@@ -17,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Chore {
     Save(Box<store::Config>),
+    /// Store the clipboard history, or forget it.
+    Clips(Option<Vec<clipboard::Entry>>),
     /// Report which of these files are gone.
     Check(Vec<PathBuf>),
     Open(String),
@@ -93,6 +95,10 @@ pub fn chores(hub: Arc<Hub>, rx: Receiver<Chore>) {
             Chore::Save(c) => {
                 let _ = store::save(&store::file(), &c);
             }
+            Chore::Clips(Some(l)) => {
+                let _ = crate::keep::save(&crate::keep::dir(), &l);
+            }
+            Chore::Clips(None) => crate::keep::forget(&crate::keep::dir()),
             Chore::Open(s) => shell::open(&s),
             Chore::Show(k, pid) => crate::agents::show(k, pid),
             Chore::Check(v) => {
@@ -111,7 +117,12 @@ pub fn chores(hub: Arc<Hub>, rx: Receiver<Chore>) {
 }
 
 /// Reads each new clipboard entry, in order.
-pub fn clips(hub: Arc<Hub>, rx: Receiver<()>) {
+pub fn clips(hub: Arc<Hub>, rx: Receiver<()>, kept: bool) {
+    if kept {
+        let old = crate::keep::load(&crate::keep::dir());
+        hub.lock().old_clips = old;
+        hub.wake();
+    }
     for _ in rx {
         if let Some(k) = clipboard::read().map(clipboard::pack) {
             hub.lock().copied.push(k);

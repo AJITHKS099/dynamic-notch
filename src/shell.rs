@@ -137,7 +137,7 @@ pub fn pick(hub: Arc<Hub>, why: Pick) {
             let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             let o = d.GetOptions()? | FOS_FORCEFILESYSTEM;
             match why {
-                Pick::Shelf => {
+                Pick::Shelf | Pick::Got => {
                     d.SetOptions(o | FOS_ALLOWMULTISELECT)?;
                     d.SetTitle(w!("Add to shelf"))?;
                 }
@@ -166,6 +166,10 @@ pub fn pick(hub: Arc<Hub>, why: Pick) {
             }
             Ok(v)
         })();
+        #[cfg(debug_assertions)]
+        if let Err(e) = &r {
+            println!("file dialog: {e}");
+        }
         if let Ok(v) = r {
             hub.lock().picked.push((why, v));
             hub.wake();

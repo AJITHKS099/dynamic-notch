@@ -39,6 +39,7 @@ pub fn draw(cx: &mut Cx) {
         cx.ui.g.text("Clear", r(640.0, 48.0, 78.0, 41.0), T21, DIM.mix(FG, h.t), Al::R);
         if h.clicked {
             cx.v.clips.clear();
+            cx.v.clips_at = Some(std::time::Instant::now());
         }
     }
     // (index in its list, colour, icon, heading, corner text, footer)
@@ -68,7 +69,7 @@ pub fn draw(cx: &mut Cx) {
             (Kind::Text(s.text.clone()), hex(0x58D6A9), icons::BOOKMARK, s.name.clone(), String::new())
         } else {
             let e = &cx.v.clips[i];
-            let a = age(e.at.elapsed());
+            let a = age(std::time::Duration::from_secs(crate::clipboard::now().saturating_sub(e.at)));
             let (c, ic, t) = match &e.kind {
                 Kind::Text(_) => (hex(0xC9C7C2), icons::TEXT, "Text"),
                 Kind::Link(_) => (hex(0x5AA9FF), icons::LINK, "Link"),
@@ -127,6 +128,7 @@ pub fn draw(cx: &mut Cx) {
             cx.c.snippets.remove(i);
         } else {
             cx.v.clips.remove(i);
+            cx.v.clips_at = Some(std::time::Instant::now());
         }
     }
 }

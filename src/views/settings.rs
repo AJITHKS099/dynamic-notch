@@ -28,7 +28,7 @@ pub fn overlay(cx: &mut Cx) {
     }
 
     let view = r(b.x, b.y + 48.0, b.w, b.h - 56.0);
-    let total = 1218.0;
+    let total = cx.v.settings_h;
     let off = cx.ui.scroller("settings", view, total, view.h, 90.0);
     cx.ui.g.clip(view);
     let mut y = view.y + 10.0 - off;
@@ -51,17 +51,22 @@ pub fn overlay(cx: &mut Cx) {
     if let Some(i) = row(cx, view, &mut y, 10, "Lyrics", "Words that follow the song. Looks up its title and artist on lrclib.net.", &["Off", "Music tab", "Music tab and notch"], c.lyrics) {
         cx.c.lyrics = i;
     }
-    if let Some(i) = row(cx, view, &mut y, 8, "Decoration", "A small scene beside the clock on festive days: Christmas, New Year, Diwali and more.", &["Off", "On the day"], c.decor) {
+    if let Some(i) = row(cx, view, &mut y, 8, "Decoration", "A small scene beside the clock on your country's festive days.", &["Off", "On the day"], c.decor) {
         cx.c.decor = i;
     }
-    if let Some(i) = row(cx, view, &mut y, 9, "Keep one on", "Shows this scene every day instead.", &season::SCENE_NAMES, c.decor.wrapping_sub(2)) {
+    if let Some(i) = row(cx, view, &mut y, 9, "Keep one on", "Shows this scene every day instead.", &SCENE_NAMES, c.decor.wrapping_sub(2)) {
         cx.c.decor = i + 2;
     }
+    country(cx, view, &mut y);
     if let Some(i) = row(cx, view, &mut y, 4, "Size", "How large the notch and its text are.", &SIZES, c.size) {
         cx.c.size = i;
     }
     if let Some(i) = row(cx, view, &mut y, 5, "Clock", "How the time is written.", &["12-hour", "24-hour"], c.clock24 as usize) {
         cx.c.clock24 = i == 1;
+    }
+    if let Some(i) = row(cx, view, &mut y, 11, "Clipboard history", "Kept on this PC only, encrypted for your Windows account.", &["Forget on restart", "Keep"], c.keep_clips as usize) {
+        cx.c.keep_clips = i == 1;
+        cx.v.clips_at = Some(std::time::Instant::now());
     }
     let auto = cx.v.autostart as usize;
     if let Some(i) = row(cx, view, &mut y, 6, "Start with Windows", "Open the notch when you sign in.", &["Off", "On"], auto) {
@@ -71,6 +76,7 @@ pub fn overlay(cx: &mut Cx) {
     if row(cx, view, &mut y, 7, "Close the notch", "Stops it until you open it again.", &["Quit"], 9).is_some() {
         cx.act.push(Action::Quit);
     }
+    cx.v.settings_h = y - view.y + off + 4.0;
     cx.ui.g.unclip();
     let bar = view.h * view.h / total;
     cx.ui.g.rect(r(b.x + b.w - 9.0, view.y + (view.h - bar) * off / (total - view.h), 5.0, bar), 2.5, FG.a(0.25));
@@ -79,32 +85,95 @@ pub fn overlay(cx: &mut Cx) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn row(cx: &mut Cx, view: R, y: &mut f32, n: usize, name: &str, about: &str, opts: &[&str], cur: usize) -> Option<usize> {
-    let x = view.x + 20.0;
-    let y0 = *y;
-    *y += 106.0;
-    if y0 > view.y + view.h || y0 + 106.0 < view.y {
-        return None;
+/// Which country's festivals to show, with a list to pick from.
+fn country(cx: &mut Cx, view: R, y: &mut f32) {
+    let picked = cx.c.country.clone();
+    let auto = crate::store::Config { country: String::new(), ..cx.c.clone() };
+    let auto = format!("Automatic: {}", crate::world::name(&crate::world::country(&auto)));
+    let about = match (&cx.s.fest.now, cx.s.fest.next.as_str()) {
+        (Some((f, _)), n) if !n.is_empty() => format!("Whose festivals to show. Today: {f}. Then: {n}."),
+        (None, n) if !n.is_empty() => format!("Whose festivals to show. Next: {n}."),
+        _ => "Whose festivals to show. Automatic follows your weather city.".into(),
+    };
+    let more = if cx.v.countries { "Close list" } else { "Choose" };
+    let own = crate::world::name(&picked).to_string();
+    let opts: Vec<&str> = if picked.is_empty() { vec![&auto, more] } else { vec![&auto, &own, more] };
+    let id = ("countryfield", 0);
+    match row(cx, view, y, 12, "Country", &about, &opts, !picked.is_empty() as usize) {
+        Some(0) => cx.c.country.clear(),
+        Some(i) if i == opts.len() - 1 => {
+            cx.v.countries = !cx.v.countries;
+            if cx.v.countries {
+                cx.ui.focus(id, "");
+            } else if cx.ui.focus == Some(id) {
+                cx.ui.focus = None;
+            }
+        }
+        _ => {}
     }
-    cx.ui.g.text(name, r(x, y0, 560.0, 24.0), St(17.0, 600, false), FG, Al::L);
-    cx.ui.g.text(about, r(x, y0 + 22.0, 600.0, 22.0), St(15.5, 400, false), DIM, Al::L);
-    let (mut px, mut out) = (x + 2.0, None);
+    if !cx.v.countries {
+        return;
+    }
+    let x = view.x + 20.0;
+    let field = r(x, *y, 320.0, 44.0);
+    *y += 56.0;
+    let typed = if cx.ui.focus == Some(id) { cx.ui.focus_buf.trim().to_lowercase() } else { String::new() };
+    let all: Vec<_> = crate::world::countries().filter(|c| c.name.to_lowercase().contains(&typed)).collect();
+    let entered = if field.y > view.y - 40.0 && field.y < view.y + view.h { cx.ui.field(id, field, "Search for a country") } else { None };
+    let names: Vec<&str> = all.iter().map(|c| c.name).collect();
+    let cur = all.iter().position(|c| c.code == picked).unwrap_or(usize::MAX);
+    let hit = pills(cx, view, y, 1000, &names, cur);
+    if names.is_empty() {
+        cx.ui.g.text("No country by that name", r(x, *y, 400.0, 30.0), St(16.0, 400, false), DIM, Al::L);
+        *y += 38.0;
+    }
+    *y += 16.0;
+    // Enter takes the first match.
+    if let Some(c) = hit.or(entered.filter(|t| !t.is_empty()).map(|_| 0)).and_then(|i| all.get(i)) {
+        cx.c.country = c.code.into();
+        cx.v.countries = false;
+        cx.ui.focus = None;
+    }
+}
+
+/// Choices side by side, on as many lines as they need. Moves `y` below them.
+fn pills(cx: &mut Cx, view: R, y: &mut f32, base: usize, opts: &[&str], cur: usize) -> Option<usize> {
+    let (left, mut out) = (view.x + 22.0, None);
+    let mut px = left;
     for (i, s) in opts.iter().enumerate() {
-        let st = St(16.0, if i == cur { 600 } else { 400 }, false);
         let w = cx.ui.g.measure(s, St(16.0, 600, false)) + 28.0;
-        let b = r(px, y0 + 52.0, w, 32.0);
+        if px + w > view.x + view.w - 20.0 && px > left {
+            (px, *y) = (left, *y + 38.0);
+        }
+        let b = r(px, *y, w, 32.0);
+        px += w + 6.0;
         let top = b.y.max(view.y);
         let seen = r(b.x, top, b.w, (b.y + b.h).min(view.y + view.h) - top);
-        let h = cx.ui.hit(("set", n * 20 + i), seen);
+        if seen.h <= 0.0 {
+            continue;
+        }
+        let h = cx.ui.hit(("set", base + i), seen);
         let sel = (i == cur) as i32 as f32;
         cx.ui.g.rect(b, 16.0, WARM.a(sel.max(h.t * 0.7)));
-        cx.ui.g.text(s, b, st, DIM.mix(FG, sel.max(h.t)), Al::C);
+        cx.ui.g.text(s, b, St(16.0, if i == cur { 600 } else { 400 }, false), DIM.mix(FG, sel.max(h.t)), Al::C);
         if h.clicked {
             out = Some(i);
         }
-        px += w + 6.0;
     }
-    cx.ui.g.rect(r(x, y0 + 94.0, 590.0, 1.0), 0.0, FG.a(0.06));
+    *y += 38.0;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row(cx: &mut Cx, view: R, y: &mut f32, n: usize, name: &str, about: &str, opts: &[&str], cur: usize) -> Option<usize> {
+    let x = view.x + 20.0;
+    if *y < view.y + view.h && *y + 46.0 > view.y {
+        cx.ui.g.text(name, r(x, *y, 560.0, 24.0), St(17.0, 600, false), FG, Al::L);
+        cx.ui.g.text(about, r(x, *y + 22.0, 610.0, 22.0), St(15.5, 400, false), DIM, Al::L);
+    }
+    *y += 52.0;
+    let out = pills(cx, view, y, n * 32, opts, cur);
+    cx.ui.g.rect(r(x, *y + 4.0, 590.0, 1.0), 0.0, FG.a(0.06));
+    *y += 16.0;
     out
 }

@@ -4,14 +4,18 @@ mod agents;
 mod anim;
 mod app;
 mod audio;
+mod bright;
+mod camera;
 mod clipboard;
-mod drawer;
 mod gfx;
 mod icons;
 mod install;
+mod keep;
 mod lyrics;
 mod media;
 mod net;
+mod near;
+mod night;
 mod obs;
 #[cfg(debug_assertions)]
 mod perf;
@@ -25,6 +29,7 @@ mod system;
 mod ui;
 mod views;
 mod watch;
+mod world;
 
 use app::{App, WIN_H, WIN_W};
 use state::*;
@@ -177,7 +182,15 @@ fn main() -> Result<()> {
     }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--snapshot") {
-        return snapshot::run(&PathBuf::from(args.get(2).cloned().unwrap_or("snapshots".into())));
+        return snapshot::run(&PathBuf::from(args.get(2).cloned().unwrap_or("snapshots".into())), args.get(3).and_then(|z| z.parse().ok()).unwrap_or(1.0));
+    }
+    if args.get(1).is_some_and(|a| a == "--camera") {
+        let on = args.get(2).is_some_and(|a| a == "on");
+        let ok = camera::switch_here(on);
+        if !ok {
+            install::alert(if on { "Windows could not switch the camera on. Restarting the PC may help." } else { "Windows could not switch the camera off. Close the apps that use it and try again." });
+        }
+        std::process::exit(!ok as i32);
     }
     let exe = std::env::current_exe().unwrap_or_default();
     let silent = args.iter().any(|a| a == "--silent");
@@ -209,6 +222,9 @@ fn run() -> Result<()> {
     let (media, r1) = channel();
     let (audio, r2) = channel();
     let (sys, r3) = channel();
+    let (bright, r8) = channel();
+    let (night, r9) = channel();
+    let (near, r10) = channel();
     let (ask, r4) = channel();
     let (thumb, r5) = channel();
     let (chore, r6) = channel();
@@ -219,7 +235,11 @@ fn run() -> Result<()> {
     };
     go(Box::new(|h| media::run(h, r1)));
     go(Box::new(|h| audio::run(h, r2)));
-    go(Box::new(|h| system::run(h, r3)));
+    let b = bright.clone();
+    go(Box::new(move |h| system::run(h, r3, b)));
+    go(Box::new(|h| bright::run(h, r8)));
+    go(Box::new(|_| night::run(r9)));
+    go(Box::new(|h| near::run(h, r10)));
     go(Box::new(|h| net::run(h, r4)));
     go(Box::new(|h| shell::thumbs(h, r5)));
     go(Box::new(stats::run));
@@ -227,14 +247,18 @@ fn run() -> Result<()> {
     go(Box::new(agents::run));
     go(Box::new(obs::run));
     go(Box::new(|h| watch::chores(h, r6)));
-    go(Box::new(|h| watch::clips(h, r7)));
+    let kept = cfg.keep_clips;
+    go(Box::new(move |h| watch::clips(h, r7, kept)));
     go(Box::new(|_| {
         views::zones();
     }));
     if !cfg.city.is_empty() {
         let _ = ask.send(Ask::City(cfg.city.clone()));
     }
-    let cmd = Cmds { media, audio, sys, ask, thumb, chore };
+    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore };
+    if cfg.night || cfg.mono {
+        let _ = cmd.night.send((cfg.night, cfg.warmth, cfg.mono));
+    }
     let mut saved = cfg.clone();
     let mut app = App::new(gfx::Gfx::new(Some(hwnd), ww as u32, wh as u32, z)?, hub.clone(), cmd, cfg);
     app.view.autostart = shell::autostart();
@@ -271,7 +295,6 @@ fn run() -> Result<()> {
     let mut moved = false;
     // Whole frames drawn since anything but the scene changed. The screen cycles through three buffers.
     let mut same = 0;
-    let mut waiting: Vec<Action> = vec![];
     loop {
         // Wait for something to do.
         let mut tick = false;
@@ -297,7 +320,11 @@ fn run() -> Result<()> {
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             if m.message == WM_QUIT {
+                night::restore();
                 let _ = store::save(&store::file(), &app.cfg);
+                if app.cfg.keep_clips && app.view.clips_at.is_some() {
+                    keep::save(&keep::dir(), &app.view.clips);
+                }
                 return Ok(());
             }
             unsafe {
@@ -380,12 +407,20 @@ fn run() -> Result<()> {
                 },
             }
         }
-        let (picked, copied, gone) = {
+        let (picked, copied, gone, old) = {
             let mut s = hub.lock();
-            (std::mem::take(&mut s.picked), std::mem::take(&mut s.copied), std::mem::take(&mut s.gone))
+            (std::mem::take(&mut s.picked), std::mem::take(&mut s.copied), std::mem::take(&mut s.gone), std::mem::take(&mut s.old_clips))
         };
+        if !old.is_empty() {
+            clipboard::restore(&mut app.view.clips, old);
+        }
         for k in copied {
             clipboard::add(&mut app.view.clips, k);
+            app.view.clips_at = Some(Instant::now());
+        }
+        if app.view.clips_at.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+            app.view.clips_at = None;
+            let _ = app.cmd.chore.send(watch::Chore::Clips(app.cfg.keep_clips.then(|| app.view.clips.clone())));
         }
         app.cfg.shelf.retain(|p| !gone.contains(p));
         let slit = hub.maximized.load(Relaxed);
@@ -395,7 +430,19 @@ fn run() -> Result<()> {
         }
         for (why, v) in picked {
             match why {
-                Pick::Shelf => add_to_shelf(&mut app, v),
+                Pick::Got => add_to_shelf(&mut app, v),
+                Pick::Shelf => {
+                    add_to_shelf(&mut app, v);
+                    // Shows for a moment that the files arrived.
+                    if !hidden {
+                        // They are at the end of the row.
+                        app.ui.scroll.entry("shelf").or_insert((0.0, 0.0)).1 = f32::MAX;
+                        app.view.tab = Tab::Shelf;
+                        app.set_open(true);
+                        hold = Instant::now() + Duration::from_millis(1800);
+                        dirty = true;
+                    }
+                }
                 Pick::App => app.cfg.apps.extend(v.into_iter().take(6usize.saturating_sub(app.cfg.apps.len()))),
                 Pick::SaveTo => {
                     if let Some(d) = v.into_iter().next() {
@@ -417,7 +464,11 @@ fn run() -> Result<()> {
             }
         }
         if app.open {
-            let busy = dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
+            let pairing = app.view.near == Some(near::Radio::Bluetooth) && {
+                let n = &hub.lock().near;
+                n.pin.is_some() || n.busy.as_ref().is_some_and(|b| n.list.iter().any(|f| f.id == *b && !f.known))
+            };
+            let busy = pairing || dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
             if inside || busy {
                 away = None;
             } else {
@@ -447,7 +498,6 @@ fn run() -> Result<()> {
                     let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
-            app.view.drawer = drawer::current();
             app.remind(hidden);
             dirty = true;
         }
@@ -500,7 +550,7 @@ fn run() -> Result<()> {
         }
         #[cfg(debug_assertions)]
         perf.mark("begin");
-        let mut acts = match how {
+        let acts = match how {
             gfx::Frame::Over(_) => {
                 app.draw_scene();
                 vec![]
@@ -552,17 +602,8 @@ fn run() -> Result<()> {
                 }
             }
         }
-        // Opening a web view blocks for a moment: let the closing motion finish first.
-        if !moving {
-            acts.append(&mut waiting);
-        }
         for act in acts {
             dirty = true;
-            if moving && matches!(act, Action::Drawer { .. }) {
-                app.set_open(false);
-                waiting.push(act);
-                continue;
-            }
             match act {
                 Action::Drag(p) => {
                     unsafe {
@@ -575,23 +616,6 @@ fn run() -> Result<()> {
                     dropping = false;
                     hold = Instant::now();
                 }
-                Action::Drawer { tag, title, url } => {
-                    app.set_open(false);
-                    let s = z / 0.62;
-                    let (dw, dh) = if tag == "chat" { (380.0, 560.0) } else { (520.0, 680.0) };
-                    let opened = drawer::open(&tag, &title, &url, x + ww / 2, y + (56.0 * s) as i32, (dw * s) as i32, (dh * s) as i32);
-                    // Some PCs lack the Edge web view: the ordinary browser does instead.
-                    if opened.is_err() {
-                        drawer::close();
-                        let _ = app.cmd.chore.send(watch::Chore::Open(url));
-                    }
-                    app.view.drawer = drawer::current();
-                    last = Instant::now();
-                }
-                Action::CloseDrawer => {
-                    drawer::close();
-                    app.view.drawer = None;
-                }
                 Action::Share(files) => {
                     match &app.view.share {
                         // One is running already: offer these as well.
@@ -599,7 +623,7 @@ fn run() -> Result<()> {
                         None => {
                             let h = hub.clone();
                             let notify = move |got: Option<PathBuf>| {
-                                h.lock().picked.extend(got.map(|p| (Pick::Shelf, vec![p])));
+                                h.lock().picked.extend(got.map(|p| (Pick::Got, vec![p])));
                                 h.wake();
                             };
                             app.view.share = net::share(files, shell::downloads(), Box::new(notify));
@@ -637,7 +661,6 @@ fn run() -> Result<()> {
                 Action::Autostart(on) => shell::set_autostart(on),
                 Action::Collapse => app.set_open(false),
                 Action::Quit => unsafe {
-                    drawer::close();
                     let _ = RevokeDragDrop(hwnd);
                     let _ = DestroyWindow(hwnd);
                 },

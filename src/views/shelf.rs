@@ -128,20 +128,22 @@ pub fn draw(cx: &mut Cx) {
     let n = files.len();
     cx.ui.g.text("Shelf", r(33.0, 52.0, 90.0, 34.0), St(24.0, 500, false), FG, Al::L);
     let count = if n == 1 { "· 1 file".into() } else { format!("· {n} files") };
-    cx.ui.g.text(&count, r(104.0, 53.0, 196.0, 34.0), T21, FG, Al::L);
+    cx.ui.g.text(&count, r(104.0, 53.0, 118.0, 34.0), T21, FG, Al::L);
     let (bg, fg) = if n > 0 { (FG, DARK) } else { (hex(0x3A3A3A), DIM) };
-    if cx.ui.button(("send", 0), r(312.0, 46.0, 114.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
+    if n > 0 && cx.ui.button(("browse", 0), r(226.0, 46.0, 132.0, 45.0), icons::FOLDER, "Browse", hex(0x2C2C2C), FG) {
+        cx.act.push(Action::Pick(Pick::Shelf));
+    }
+    if cx.ui.button(("send", 0), r(368.0, 46.0, 114.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
         cx.act.push(Action::Share(files.iter().filter(|f| f.is_file()).cloned().collect()));
     }
-    if cx.ui.button(("receive", 0), r(436.0, 46.0, 136.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
+    if cx.ui.button(("receive", 0), r(492.0, 46.0, 136.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
         cx.act.push(Action::Share(vec![]));
     }
-    for (i, icon) in [icons::PLUS, icons::UPLOAD, icons::TRASH].into_iter().enumerate() {
-        if cx.ui.icon_button(("shelfbtn", i), 600.0 + 48.6 * i as f32, 68.0, icon, 25.0) {
+    for (i, icon) in [icons::UPLOAD, icons::TRASH].into_iter().enumerate() {
+        if cx.ui.icon_button(("shelfbtn", i), 655.0 + 45.0 * i as f32, 68.0, icon, 25.0) {
             match i {
-                0 => cx.act.push(Action::Pick(Pick::Shelf)),
-                1 if n > 0 => cx.act.push(Action::Pick(Pick::SaveTo)),
-                2 => cx.c.shelf.clear(),
+                0 if n > 0 => cx.act.push(Action::Pick(Pick::SaveTo)),
+                1 => cx.c.shelf.clear(),
                 _ => {}
             }
         }
@@ -149,8 +151,12 @@ pub fn draw(cx: &mut Cx) {
     if n == 0 || cx.v.share_failed {
         let b = r(30.0, 108.0, 690.0, 150.0);
         cx.ui.g.dashed(b, 28.0, FG.a(0.22));
-        let s = if cx.v.share_failed { "No network found to share over" } else { "Drop files on the notch to keep them here" };
-        cx.ui.g.text(s, b, T21, DIM, Al::C);
+        let s = if cx.v.share_failed { "No network found to share over" } else { "Drop files here, or pick them from this PC" };
+        let t = if cx.v.share_failed { b } else { r(b.x, b.y + 22.0, b.w, 40.0) };
+        cx.ui.g.text(s, t, T21, DIM, Al::C);
+        if !cx.v.share_failed && cx.ui.button(("browse", 1), r(b.cx() - 90.0, b.y + 74.0, 180.0, 48.0), icons::FOLDER, "Browse files", FG, DARK) {
+            cx.act.push(Action::Pick(Pick::Shelf));
+        }
         if cx.v.share_failed && cx.ui.hit(("shareok", 0), b).clicked {
             cx.v.share_failed = false;
         }

@@ -37,8 +37,20 @@ pub struct Config {
     pub shelf: Vec<PathBuf>,
     pub apps: Vec<PathBuf>,
     pub city: String,
+    /// Country picked for the festivals; empty follows the weather city.
+    pub country: String,
+    /// The weather city's country.
+    pub near: String,
     pub world: usize,
-    pub chat: String,
+    /// Keep the clipboard history over a restart.
+    pub keep_clips: bool,
+    pub night: bool,
+    /// The whole screen in black and white.
+    pub mono: bool,
+    /// This app switched the camera off.
+    pub camera_off: bool,
+    /// How warm the night light is, 0 to 1.
+    pub warmth: f32,
     /// Words that follow the song: 0 off, 1 in the panel, 2 on the closed notch too.
     pub lyrics: usize,
     pub reminders: Vec<crate::remind::Reminder>,
@@ -62,8 +74,14 @@ impl Default for Config {
             shelf: vec![],
             apps: vec![],
             city: String::new(),
+            country: String::new(),
+            near: String::new(),
             world: 0,
-            chat: String::new(),
+            keep_clips: true,
+            night: false,
+            mono: false,
+            camera_off: false,
+            warmth: 0.5,
             lyrics: 2,
             reminders: vec![],
         }

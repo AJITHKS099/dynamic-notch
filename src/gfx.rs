@@ -205,7 +205,63 @@ fn refresh_period() -> f32 {
     if (0.002..0.05).contains(&p) { p as f32 } else { 1.0 / 60.0 }
 }
 
+/// Pictures drawn by a shader (`scenes/scenes.hlsl`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Scene {
+    Lake,
+    /// The plain in fair weather, in great heat, in rain, and in snow or fog.
+    Mild,
+    Hot,
+    Wet,
+    Chill,
+}
+const INK: [&[u8]; 5] = [include_bytes!("scenes/lake.cso"), include_bytes!("scenes/mild.cso"), include_bytes!("scenes/hot.cso"), include_bytes!("scenes/wet.cso"), include_bytes!("scenes/chill.cso")];
+/// A shader being made, or made. Drivers take up to a fifth of a second, so it happens on another thread.
+#[derive(Default)]
+enum Ink {
+    #[default]
+    None,
+    Making(std::sync::mpsc::Receiver<Option<Inked>>),
+    Made(ID3D11PixelShader),
+    Failed,
+}
+/// The graphics device may be used from any thread, and so may what it makes.
+struct Inked(ID3D11PixelShader);
+unsafe impl Send for Inked {}
+struct Maker(ID3D11Device);
+unsafe impl Send for Maker {}
+fn make_ink(d: Maker, which: Scene) -> Option<Inked> {
+    let mut ink = None;
+    unsafe { d.0.CreatePixelShader(INK[which as usize], None, Some(&mut ink)) }.ok()?;
+    ink.map(Inked)
+}
+/// How drawing a scene went.
+#[derive(PartialEq, Debug)]
+pub enum Shown {
+    Yes,
+    /// Its shader is on the way: ask again in a moment.
+    Soon,
+    No,
+}
+struct Shaders {
+    ic: ID3D11DeviceContext,
+    cover: ID3D11VertexShader,
+    ink: [Ink; 5],
+    consts: ID3D11Buffer,
+}
+struct Canvas {
+    px: (u32, u32),
+    view: ID3D11RenderTargetView,
+    bmp: ID2D1Bitmap1,
+    /// What was drawn on it last.
+    drawn: [f32; 12],
+}
+
 struct Dev {
+    /// No graphics chip: scenes stand still.
+    soft: bool,
+    shaders: Option<Shaders>,
+    canvas: HashMap<Scene, Canvas>,
     target: Option<ID2D1Bitmap1>,
     ctx: ID2D1DeviceContext5,
     d3d: ID3D11Device,
@@ -248,10 +304,11 @@ pub struct Gfx {
 
 fn make_dev(factory: &ID2D1Factory1, hwnd: Option<HWND>, w: u32, h: u32) -> Result<Dev> {
     unsafe {
-        let mut d3d = None;
+        let (mut d3d, mut soft) = (None, false);
         for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
             let ok = D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None);
             if ok.is_ok() {
+                soft = kind == D3D_DRIVER_TYPE_WARP;
                 break;
             }
         }
@@ -291,7 +348,7 @@ fn make_dev(factory: &ID2D1Factory1, hwnd: Option<HWND>, w: u32, h: u32) -> Resu
             None => None,
         };
         let brush = ctx.CreateSolidColorBrush(&hex(0).d2d(), None)?;
-        Ok(Dev { target: None, ctx, d3d, swap, ready, brush, _comp: comp, bitmaps: HashMap::new(), svgs: HashMap::new() })
+        Ok(Dev { soft, shaders: None, canvas: HashMap::new(), target: None, ctx, d3d, swap, ready, brush, _comp: comp, bitmaps: HashMap::new(), svgs: HashMap::new() })
     }
 }
 
@@ -439,6 +496,8 @@ impl Gfx {
         self.layouts = HashMap::new();
         self.dev.svgs = HashMap::new();
         self.dev.bitmaps = HashMap::new();
+        self.dev.canvas = HashMap::new();
+        self.dev.shaders = None;
         if let Ok(d) = self.dev.d3d.cast::<IDXGIDevice3>() {
             unsafe {
                 self.dev.d3d.GetImmediateContext().map(|c| c.ClearState()).ok();
@@ -643,16 +702,114 @@ impl Gfx {
         if self.away(b) {
             return;
         }
-        let Some(bmp) = self.bitmap(img) else { return };
+        if let Some(bmp) = self.bitmap(img) {
+            self.paint(&bmp, (img.w as f32, img.h as f32), b, rad, alpha, zx, zy);
+        }
+    }
+    fn paint(&self, bmp: &ID2D1Bitmap1, (w, h): (f32, f32), b: R, rad: f32, alpha: f32, zx: f32, zy: f32) {
         unsafe {
-            let bp = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
-            let (ox, oy) = (b.cx() - img.w as f32 * zx / 2.0, b.cy() - img.h as f32 * zy / 2.0);
+            let how = if zx == 1.0 / self.scale { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let bp = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: how };
+            let (ox, oy) = (b.cx() - w * zx / 2.0, b.cy() - h * zy / 2.0);
             let p = D2D1_BRUSH_PROPERTIES { opacity: alpha, transform: Matrix3x2::scale(zx, zy) * Matrix3x2::translation(ox, oy) };
-            if let Ok(br) = self.dev.ctx.CreateBitmapBrush(&bmp, Some(&bp), Some(&p)) {
+            if let Ok(br) = self.dev.ctx.CreateBitmapBrush(bmp, Some(&bp), Some(&p)) {
                 let rr = D2D1_ROUNDED_RECT { rect: b.d2d(), radiusX: rad, radiusY: rad };
                 self.dev.ctx.FillRoundedRectangle(&rr, &br);
             }
         }
+    }
+
+    /// Draws a scene in `b`. `c` is the shader's constants; the size in it is filled in here.
+    /// The picture is kept, and made again only when something in it has moved. 
+    pub fn scene(&mut self, which: Scene, b: R, rad: f32, mut c: [f32; 12]) -> Shown {
+        if self.away(b) {
+            return Shown::Yes;
+        }
+        let px = ((b.w * self.scale).round().max(1.0) as u32, (b.h * self.scale).round().max(1.0) as u32);
+        (c[0], c[1]) = (px.0 as f32, px.1 as f32);
+        // Thirty pictures a second, however fast the rest moves.
+        c[2] = if self.dev.soft { 5.2 } else { (c[2] * 30.0).floor() / 30.0 };
+        c[3] = c[2] * 0.05;
+        match self.scene_in(which, px, c) {
+            Ok(true) => {}
+            Ok(false) => return Shown::Soon,
+            Err(_) => return Shown::No,
+        }
+        let k = &self.dev.canvas[&which];
+        self.paint(&k.bmp, (px.0 as f32, px.1 as f32), b, rad, 1.0, b.w / px.0 as f32, b.h / px.1 as f32);
+        Shown::Yes
+    }
+    fn scene_in(&mut self, which: Scene, px: (u32, u32), c: [f32; 12]) -> Result<bool> {
+        unsafe {
+            let d = &self.dev.d3d;
+            if self.dev.shaders.is_none() {
+                let (mut cover, mut consts) = (None, None);
+                d.CreateVertexShader(include_bytes!("scenes/cover.cso"), None, Some(&mut cover))?;
+                let desc = D3D11_BUFFER_DESC { ByteWidth: 48, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+                d.CreateBuffer(&desc, None, Some(&mut consts))?;
+                let gone = windows::core::Error::from_thread;
+                self.dev.shaders = Some(Shaders { ic: d.GetImmediateContext()?, cover: cover.ok_or_else(gone)?, ink: Default::default(), consts: consts.ok_or_else(gone)? });
+            }
+            if self.dev.canvas.get(&which).is_none_or(|k| k.px != px) {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: px.0,
+                    Height: px.1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    ..Default::default()
+                };
+                let (mut tex, mut view) = (None, None);
+                d.CreateTexture2D(&desc, None, Some(&mut tex))?;
+                let tex = tex.ok_or_else(windows::core::Error::from_thread)?;
+                d.CreateRenderTargetView(&tex, None, Some(&mut view))?;
+                let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+                let bmp = self.dev.ctx.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+                self.dev.canvas.insert(which, Canvas { px, view: view.ok_or_else(windows::core::Error::from_thread)?, bmp, drawn: [f32::NAN; 12] });
+            }
+            let (Some(s), Some(k)) = (&mut self.dev.shaders, self.dev.canvas.get_mut(&which)) else { return Ok(false) };
+            if k.drawn == c {
+                return Ok(true);
+            }
+            let slot = &mut s.ink[which as usize];
+            match slot {
+                Ink::None => {
+                    let ((tx, rx), d) = (std::sync::mpsc::channel(), Maker(d.clone()));
+                    std::thread::spawn(move || tx.send(make_ink(d, which)));
+                    *slot = Ink::Making(rx);
+                }
+                Ink::Making(rx) => match rx.try_recv() {
+                    Ok(Some(i)) => *slot = Ink::Made(i.0),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    _ => *slot = Ink::Failed,
+                },
+                _ => {}
+            }
+            let ink = match slot {
+                Ink::Made(i) => &*i,
+                Ink::Failed => return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)),
+                _ => return Ok(false),
+            };
+            k.drawn = c;
+            s.ic.UpdateSubresource(&s.consts, 0, None, c.as_ptr() as _, 0, 0);
+            s.ic.OMSetRenderTargets(Some(&[Some(k.view.clone())]), None);
+            s.ic.OMSetBlendState(None, None, u32::MAX);
+            s.ic.RSSetState(None);
+            s.ic.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: px.0 as f32, Height: px.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
+            s.ic.IASetInputLayout(None);
+            s.ic.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            s.ic.VSSetShader(&s.cover, None);
+            s.ic.GSSetShader(None, None);
+            s.ic.PSSetShader(ink, None);
+            s.ic.PSSetConstantBuffers(0, Some(&[Some(s.consts.clone())]));
+            s.ic.Draw(3, 0);
+            // Direct2D may read the picture only once it is no longer the target.
+            s.ic.OMSetRenderTargets(None, None);
+        }
+        Ok(true)
     }
 
     fn icon_doc(&mut self, body: &'static str, c: Col, w: f32, fill: bool) -> Option<ID2D1SvgDocument> {
@@ -846,5 +1003,51 @@ impl Gfx {
     }
     pub fn unclip(&self) {
         unsafe { self.dev.ctx.PopAxisAlignedClip() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn time(g: &mut Gfx, which: Scene, kind: f32, t: f32) -> f32 {
+        let at = std::time::Instant::now();
+        g.scene_in(which, (421, 168), [421.0, 168.0, t, t * 0.05, 0.5, 0.3, kind, 1.0, -0.3, 0.3, -0.3, -0.4]).unwrap();
+        unsafe {
+            let k = &g.dev.canvas[&which];
+            let tex: ID3D11Texture2D = k.view.GetResource().unwrap().cast().unwrap();
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut d);
+            (d.Usage, d.BindFlags, d.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            let mut st = None;
+            g.dev.d3d.CreateTexture2D(&d, None, Some(&mut st)).unwrap();
+            let (st, ic) = (st.unwrap(), g.dev.d3d.GetImmediateContext().unwrap());
+            ic.CopyResource(&st, &tex);
+            // Waits until the picture is finished.
+            ic.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut D3D11_MAPPED_SUBRESOURCE::default())).unwrap();
+            ic.Unmap(&st, 0);
+        }
+        at.elapsed().as_secs_f32() * 1000.0
+    }
+
+    /// How long each scene takes the graphics chip at first, and then per picture, at the size of a card.
+    #[test]
+    #[ignore]
+    fn live_scenes_are_quick() {
+        let mut g = Gfx::new(None, 64, 64, 1.0).unwrap();
+        for (which, kinds) in [(Scene::Lake, &[0.0][..]), (Scene::Mild, &[0.0, 1.0, 2.0]), (Scene::Hot, &[7.0]), (Scene::Wet, &[4.0, 6.0]), (Scene::Chill, &[3.0, 5.0])] {
+            for kind in kinds {
+                let at = std::time::Instant::now();
+                while !g.scene_in(which, (421, 168), [0.0; 12]).unwrap() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let made = at.elapsed().as_millis();
+                let mut draw = |t: f32| time(&mut g, which, *kind, t);
+                let first = draw(1.0);
+                let each = (0..40).map(|i| draw(2.0 + i as f32 / 30.0)).sum::<f32>() / 40.0;
+                println!("scene {} kind {kind}: made in {made} ms, first {first:.0} ms, then {each:.2} ms", which as usize);
+                assert!(each < 16.0, "slower than the thirty a second it is drawn at");
+            }
+        }
     }
 }

@@ -1,9 +1,9 @@
-//! Clipboard history. Kept in memory only; pinned text goes to the saved snippets.
+//! Clipboard history. `keep` stores it over restarts; pinned text goes to the saved snippets.
 
 use crate::gfx::{hex, Col, Img};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::core::w;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Storage::Compression::*;
@@ -14,9 +14,9 @@ use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 const CF_TEXT: u32 = 13;
 const CF_DIB: u32 = 8;
 const CF_HDROP: u32 = 15;
-const KEEP: usize = 60;
+const KEEP: usize = 200;
 const MAX_IMAGE: usize = 80_000_000;
-/// Memory that pictures in the history may take in all; the oldest go first.
+/// Memory that pictures and very long texts may take in all; the oldest go first.
 const ROOM: usize = 32_000_000;
 
 #[derive(Clone)]
@@ -33,7 +33,11 @@ pub enum Kind {
 #[derive(Clone)]
 pub struct Entry {
     pub kind: Kind,
-    pub at: Instant,
+    /// Seconds since 1970, so that it still means something after a restart.
+    pub at: u64,
+}
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub fn classify(s: &str) -> Kind {
@@ -97,11 +101,19 @@ pub fn parse_dib(d: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, out))
 }
 
+/// A small copy for drawing, and the full size. A whole screenshot in a small card would stall the first frame.
+pub fn preview(dib: &[u8]) -> Option<(Arc<Img>, (u32, u32))> {
+    let (w, h, px) = parse_dib(dib)?;
+    let full = Img::new(w, h, px);
+    let z = (280.0 / w.min(h) as f32).min(1.0);
+    Some((if z < 1.0 { full.shrink((w as f32 * z) as u32, (h as f32 * z) as u32) } else { full }, (w, h)))
+}
+
 struct Open;
 impl Open {
     fn new(h: Option<HWND>) -> Option<Open> {
         // Another app may hold the clipboard for a moment.
-        for _ in 0..8 {
+        for _ in 0..40 {
             if unsafe { OpenClipboard(h) }.is_ok() {
                 return Some(Open);
             }
@@ -159,12 +171,8 @@ pub fn read() -> Option<Kind> {
         }
         if IsClipboardFormatAvailable(CF_DIB).is_ok() {
             let b = bytes(CF_DIB, MAX_IMAGE)?;
-            let (w, h, px) = parse_dib(&b)?;
-            let full = Img::new(w, h, px);
-            // Drawing a whole screenshot in a small card would stall the first frame.
-            let z = (280.0 / w.min(h) as f32).min(1.0);
-            let small = if z < 1.0 { full.shrink((w as f32 * z) as u32, (h as f32 * z) as u32) } else { full };
-            return Some(Kind::Image(small, Arc::new(b), (w, h)));
+            let (small, size) = preview(&b)?;
+            return Some(Kind::Image(small, Arc::new(b), size));
         }
         None
     }
@@ -243,7 +251,7 @@ pub fn pack(k: Kind) -> Kind {
     };
     Kind::Image(small, packed.map_or(d, Arc::new), size)
 }
-fn unpack(d: &[u8]) -> Vec<u8> {
+pub fn unpack(d: &[u8]) -> Vec<u8> {
     unsafe {
         let mut h = DECOMPRESSOR_HANDLE::default();
         if CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, None, &mut h).is_err() {
@@ -258,13 +266,29 @@ fn unpack(d: &[u8]) -> Vec<u8> {
     }
 }
 fn weight(k: &Kind) -> usize {
-    if let Kind::Image(i, d, _) = k { i.px.len() + d.len() } else { 0 }
+    match k {
+        Kind::Image(i, d, _) => i.px.len() + d.len(),
+        Kind::Text(s) if s.len() > 100_000 => s.len(),
+        _ => 0,
+    }
 }
 
 /// Adds to the front; copying the same thing again just moves it there.
 pub fn add(list: &mut Vec<Entry>, k: Kind) {
     list.retain(|e| !same(&e.kind, &k));
-    list.insert(0, Entry { kind: k, at: Instant::now() });
+    list.insert(0, Entry { kind: k, at: now() });
+    limit(list);
+}
+/// Puts back what was there before the restart, behind anything copied since.
+pub fn restore(list: &mut Vec<Entry>, old: Vec<Entry>) {
+    for e in old {
+        if !list.iter().any(|x| same(&x.kind, &e.kind)) {
+            list.push(e);
+        }
+    }
+    limit(list);
+}
+fn limit(list: &mut Vec<Entry>) {
     list.truncate(KEEP);
     let mut room = ROOM;
     let mut first = true;
@@ -343,13 +367,22 @@ mod tests {
     #[test]
     fn repeats_move_to_front_and_list_is_bounded() {
         let mut l = vec![];
-        for i in 0..100 {
+        for i in 0..300 {
             add(&mut l, Kind::Text(i.to_string()));
         }
         add(&mut l, Kind::Text("50".into()));
         assert_eq!(l.len(), KEEP);
         assert!(matches!(&l[0].kind, Kind::Text(s) if s == "50"));
         assert_eq!(l.iter().filter(|e| matches!(&e.kind, Kind::Text(s) if s == "50")).count(), 1);
+    }
+
+    #[test]
+    fn old_entries_come_back_behind_new_ones() {
+        let mut l = vec![];
+        add(&mut l, Kind::Text("new".into()));
+        restore(&mut l, ["new", "old"].map(|s| Entry { kind: Kind::Text(s.into()), at: 5 }).into());
+        let t: Vec<_> = l.iter().map(|e| if let Kind::Text(s) = &e.kind { s.as_str() } else { "" }).collect();
+        assert_eq!(t, ["new", "old"]);
     }
 
     #[test]

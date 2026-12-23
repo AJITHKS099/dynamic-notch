@@ -55,17 +55,17 @@ fn get(host: &str, path: &str) -> Result<Value, String> {
     serde_json::from_slice(&b).map_err(|_| "Weather service error".into())
 }
 
-fn fetch(city: &str, at: &mut Option<(f64, f64, String)>) -> Result<Weather, String> {
+fn fetch(city: &str, at: &mut Option<(f64, f64, String, String)>) -> Result<Weather, String> {
     if at.is_none() {
         let v = get("geocoding-api.open-meteo.com", &format!("/v1/search?count=1&name={}", percent(city)))?;
         let c = &v["results"][0];
-        *at = c["latitude"].as_f64().zip(c["longitude"].as_f64()).map(|(a, b)| (a, b, c["name"].as_str().unwrap_or(city).to_string()));
+        *at = c["latitude"].as_f64().zip(c["longitude"].as_f64()).map(|(a, b)| (a, b, c["name"].as_str().unwrap_or(city).to_string(), c["country_code"].as_str().unwrap_or("").to_uppercase()));
     }
-    let (la, lo, place) = at.clone().ok_or("City not found")?;
-    let v = get("api.open-meteo.com", &format!("/v1/forecast?latitude={la}&longitude={lo}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"))?;
-    weather(&v, place).ok_or("Weather service error".into())
+    let (la, lo, place, country) = at.clone().ok_or("City not found")?;
+    let v = get("api.open-meteo.com", &format!("/v1/forecast?latitude={la}&longitude={lo}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=1"))?;
+    weather(&v, place, country).ok_or("Weather service error".into())
 }
-fn weather(v: &Value, place: String) -> Option<Weather> {
+fn weather(v: &Value, place: String, country: String) -> Option<Weather> {
     let f = |v: &Value| v.as_f64().map(|x| x as f32);
     Some(Weather {
         temp: f(&v["current"]["temperature_2m"])?,
@@ -74,7 +74,22 @@ fn weather(v: &Value, place: String) -> Option<Weather> {
         hi: f(&v["daily"]["temperature_2m_max"][0])?,
         lo: f(&v["daily"]["temperature_2m_min"][0])?,
         place,
+        country,
+        offset: v["utc_offset_seconds"].as_i64().unwrap_or(0),
+        sun: sun(&v["daily"], v["current"]["is_day"] != 0),
     })
+}
+/// Sunrise and sunset from "2026-12-23T08:04". Near the poles the sun may stay up, or down, all day.
+fn sun(d: &Value, day: bool) -> (i32, i32) {
+    let at = |v: &Value| {
+        let (h, m) = v.as_str()?.split_once('T')?.1.split_once(':')?;
+        Some(h.parse::<i32>().ok()? * 60 + m.get(..2)?.parse::<i32>().ok()?)
+    };
+    match at(&d["sunrise"][0]).zip(at(&d["sunset"][0])) {
+        Some((a, b)) if b > a => (a, b),
+        _ if day => (-9000, 9000),
+        _ => (9000, 9001),
+    }
 }
 pub fn sky(code: u32) -> &'static str {
     match code {
@@ -486,18 +501,6 @@ pub fn site_name(u: &str) -> String {
     let mut c = host.split('.').next().unwrap_or(host).chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
-/// Chat window for a Twitch channel name or a Twitch or YouTube link.
-pub fn chat_url(s: &str) -> Option<String> {
-    let s = s.trim().trim_end_matches('/');
-    let word = |t: &str, extra: &str| (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c))).then(|| t.to_string());
-    if s.contains("youtu") {
-        let id = s.split("v=").nth(1).or_else(|| s.split("youtu.be/").nth(1)).or_else(|| s.split("/live/").nth(1))?;
-        let id = word(id.split(['&', '?', '/']).next()?, "-_")?;
-        return Some(format!("https://www.youtube.com/live_chat?is_popout=1&v={id}"));
-    }
-    let name = s.split("twitch.tv/").last()?.split(['/', '?']).next()?.trim_start_matches(['@', '#']);
-    Some(format!("https://www.twitch.tv/popout/{}/chat?popout=&darkpopout", word(name, "_")?))
-}
 
 #[cfg(test)]
 mod tests {
@@ -608,21 +611,13 @@ mod tests {
         assert_eq!(site_name("https://www.youtube.com/x"), "Youtube");
     }
 
-    #[test]
-    fn chat_links() {
-        let t = |n: &str| Some(format!("https://www.twitch.tv/popout/{n}/chat?popout=&darkpopout"));
-        assert_eq!(chat_url("shroud"), t("shroud"));
-        assert_eq!(chat_url("https://www.twitch.tv/a_b?x=1"), t("a_b"));
-        assert_eq!(chat_url("https://www.youtube.com/watch?v=dQw4-_x&t=3").as_deref(), Some("https://www.youtube.com/live_chat?is_popout=1&v=dQw4-_x"));
-        assert_eq!(chat_url("two words"), None);
-        assert_eq!(chat_url(""), None);
-    }
 
     #[test]
     fn weather_reply() {
-        let v: Value = serde_json::from_str(r#"{"current":{"temperature_2m":19.6,"weather_code":0,"is_day":1},"daily":{"temperature_2m_max":[20.4],"temperature_2m_min":[15.0]}}"#).unwrap();
-        assert_eq!(weather(&v, "London".into()), Some(Weather { temp: 19.6, hi: 20.4, lo: 15.0, code: 0, day: true, place: "London".into() }));
-        assert_eq!(weather(&Value::Null, "x".into()), None);
+        let v: Value = serde_json::from_str(r#"{"current":{"temperature_2m":19.6,"weather_code":0,"is_day":1},"daily":{"temperature_2m_max":[20.4],"temperature_2m_min":[15.0],"sunrise":["2026-12-23T08:04"],"sunset":["2026-12-23T15:53"]},"utc_offset_seconds":3600}"#).unwrap();
+        assert_eq!(weather(&v, "London".into(), "GB".into()), Some(Weather { temp: 19.6, hi: 20.4, lo: 15.0, code: 0, day: true, place: "London".into(), country: "GB".into(), offset: 3600, sun: (484, 953) }));
+        assert_eq!(sun(&Value::Null, true), (-9000, 9000));
+        assert_eq!(weather(&Value::Null, "x".into(), String::new()), None);
     }
 
     /// Needs the internet: `cargo test -- --ignored`.
@@ -630,6 +625,7 @@ mod tests {
     #[ignore]
     fn live_weather() {
         let w = fetch("São Paulo", &mut None).unwrap();
+        assert_eq!(w.country, "BR");
         assert!(w.temp > -90.0 && w.lo <= w.hi && !w.place.is_empty(), "{w:?}");
         assert_eq!(fetch("zzqqxxyy", &mut None), Err("City not found".into()));
     }

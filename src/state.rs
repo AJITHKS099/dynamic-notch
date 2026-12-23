@@ -42,6 +42,14 @@ pub struct Audio {
     pub bands: [f32; 5],
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub enum Access {
+    #[default]
+    Allowed,
+    Blocked,
+    InUse,
+}
+
 #[derive(Default, Clone)]
 pub struct System {
     pub brightness: Option<f32>,
@@ -50,8 +58,15 @@ pub struct System {
     pub battery: Option<(u8, bool)>,
     /// 0 battery, 1 balanced, 2 performance.
     pub power: Option<usize>,
+    /// Do Not Disturb; none where Windows lacks it.
+    pub focus: Option<bool>,
     /// App using the microphone, and when it started (seconds since 1601).
     pub call: Option<(String, u64)>,
+    pub mic: Access,
+    /// None without a camera.
+    pub camera: Option<Access>,
+    /// App using the camera.
+    pub camera_app: Option<String>,
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -72,10 +87,18 @@ pub struct Weather {
     pub code: u32,
     pub day: bool,
     pub place: String,
+    /// Two-letter code.
+    pub country: String,
+    /// The place's clock, in seconds ahead of UTC.
+    pub offset: i64,
+    /// Sunrise and sunset there, in minutes after midnight.
+    pub sun: (i32, i32),
 }
 
 #[derive(Default)]
 pub struct Shared {
+    /// Networks and devices, while their list is open.
+    pub near: crate::near::Nearby,
     pub media: Option<Media>,
     pub audio: Audio,
     pub sys: System,
@@ -86,6 +109,9 @@ pub struct Shared {
     pub picked: Vec<(Pick, Vec<PathBuf>)>,
     /// New clipboard entries, oldest first.
     pub copied: Vec<crate::clipboard::Kind>,
+    pub fest: crate::world::Festive,
+    /// Clipboard history from before the restart.
+    pub old_clips: Vec<crate::clipboard::Entry>,
     /// Shelf files found to be missing.
     pub gone: Vec<PathBuf>,
     pub agents: Vec<crate::agents::Agent>,
@@ -95,6 +121,8 @@ pub struct Shared {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pick {
+    /// Files that came from the phone.
+    Got,
     Shelf,
     App,
     SaveTo,
@@ -113,7 +141,9 @@ pub enum AudioCmd {
     TestSpeakers,
 }
 pub enum SysCmd {
-    Brightness(f32),
+    Focus(bool),
+    /// Open or close the camera to every app.
+    Camera(bool),
     Wifi(bool),
     Bluetooth(bool),
     Power(usize),
@@ -130,6 +160,10 @@ pub struct Cmds {
     pub media: Sender<MediaCmd>,
     pub audio: Sender<AudioCmd>,
     pub sys: Sender<SysCmd>,
+    pub bright: Sender<crate::bright::Want>,
+    /// Night light: on, and how warm. Then black and white.
+    pub night: Sender<(bool, f32, bool)>,
+    pub near: Sender<crate::near::Ask>,
     pub ask: Sender<Ask>,
     pub thumb: Sender<PathBuf>,
     pub chore: Sender<crate::watch::Chore>,

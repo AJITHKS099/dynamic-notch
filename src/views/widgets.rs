@@ -1,8 +1,8 @@
 //! Clock, to-do, weather and battery; then PC stats and a timer; then reminders.
 
 use super::*;
+use super::sky;
 use crate::media::clock;
-use crate::net::sky;
 use crate::store::Todo;
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
@@ -57,6 +57,21 @@ pub fn zones() -> &'static Zones {
     })
 }
 
+/// Minutes after midnight here, or at the weather's place, and that day's sunrise and sunset.
+fn here(cx: &Cx) -> (i32, (i32, i32)) {
+    let (h, m, _) = local_time();
+    let m = cx.v.pretend.unwrap_or(h as i32 * 60 + m as i32);
+    // The weather's sun is right for this PC too when both keep the same time.
+    match &cx.s.weather {
+        Some(Ok(w)) if (there(cx, w) - m).abs() < 3 => (m, w.sun),
+        _ => (m, (375, 1110)),
+    }
+}
+fn there(cx: &Cx, w: &Weather) -> i32 {
+    let utc = crate::clipboard::now() as i64;
+    cx.v.pretend.unwrap_or(((utc + w.offset).rem_euclid(86_400) / 60) as i32)
+}
+
 fn world(key: &str) -> Option<(u16, u16)> {
     let z = zones().get(key)?;
     unsafe {
@@ -97,21 +112,29 @@ pub fn draw(cx: &mut Cx) {
 }
 
 fn time(cx: &mut Cx) {
-    cx.card(A);
+    let (now, sun) = here(cx);
+    sky::lake(cx, A, now, sun);
     let (h, m, d) = local_time();
+    // Sample pictures show the time their sky has.
+    let off = cx.v.pretend.map_or(0, |p| p - (h as i32 * 60 + m as i32));
+    let at = |h: u16, m: u16| {
+        let t = (h as i32 * 60 + m as i32 + off).rem_euclid(1440) as u16;
+        (t / 60, t % 60)
+    };
+    let (h, m) = at(h, m);
     let (t, ap) = hm(h, m, cx.c.clock24);
     let big = St(46.0, 650, false);
     let w = cx.ui.g.measure(&t, big);
     cx.ui.g.text(&t, r(52.0, 62.0, 200.0, 60.0), big, FG, Al::L);
-    cx.ui.g.text(ap, r(60.0 + w, 86.0, 60.0, 30.0), T21, DIM, Al::L);
+    cx.ui.g.text(ap, r(60.0 + w, 86.0, 60.0, 30.0), T21, FG.a(0.8), Al::L);
     cx.ui.g.text(["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][d as usize % 7], r(260.0, 64.0, 85.0, 30.0), T21M, FG, Al::R);
     let (city, key) = CITIES[cx.c.world % CITIES.len()];
     let b = r(40.0, 136.0, 317.0, 40.0);
     let hh = cx.ui.hit(("world", 0), b);
     cx.ui.g.rect(b, 14.0, FG.a(0.06 * hh.t));
-    cx.ui.g.icon(icons::GLOBE, 62.0, 156.0, 21.0, DIM.mix(FG, hh.t));
+    cx.ui.g.icon(icons::GLOBE, 62.0, 156.0, 21.0, FG.a(0.75 + 0.25 * hh.t));
     cx.ui.g.text(city, r(82.0, 136.0, 160.0, 40.0), T21, FG, Al::L);
-    if let Some((h, m)) = world(key) {
+    if let Some((h, m)) = world(key).map(|(h, m)| at(h, m)) {
         let (t, ap) = hm(h, m, cx.c.clock24);
         cx.ui.g.text(format!("{t} {ap}").trim(), r(220.0, 136.0, 125.0, 40.0), T21, FG, Al::R);
     }
@@ -121,7 +144,8 @@ fn time(cx: &mut Cx) {
 }
 
 fn todo(cx: &mut Cx) {
-    cx.card(B);
+    let all = !cx.c.todos.is_empty() && cx.c.todos.iter().all(|t| t.done);
+    sky::ticks(cx, B, all);
     let open = cx.c.todos.iter().filter(|t| !t.done).count();
     cx.ui.g.text(&format!("To do  {open}"), r(406.0, 62.0, 200.0, 36.0), T21M, FG, Al::L);
     let h = cx.ui.hit(("todoadd", 0), r(660.0, 61.0, 40.0, 40.0));
@@ -142,7 +166,7 @@ fn todo(cx: &mut Cx) {
         return;
     }
     if cx.c.todos.is_empty() {
-        cx.ui.g.text("Nothing to do", r(406.0, 112.0, 260.0, 34.0), T21, FAINT, Al::L);
+        cx.ui.g.text("Nothing to do", r(406.0, 112.0, 260.0, 34.0), T21, DIM, Al::L);
         return;
     }
     let area = r(396.0, 103.0, 312.0, 74.0);
@@ -191,14 +215,14 @@ fn weather(cx: &mut Cx) {
     let ok = match &w {
         Some(Ok(w)) if !cx.v.city_edit => w.clone(),
         _ => {
-            cx.card(C);
+            let (now, sun) = here(cx);
+            sky::weather(cx, C, now, sun, 2, 20.0);
             let s = match &w {
                 Some(Err(e)) => e.as_str(),
                 None if !cx.c.city.is_empty() => "Loading weather",
                 _ => "Weather",
             };
-            cx.ui.g.icon(icons::SUN, 66.0, 232.0, 30.0, hex(0xFFC83D));
-            cx.ui.g.text(s, r(92.0, 214.0, 260.0, 36.0), T21M, FG, Al::L);
+            cx.ui.g.text(s, r(52.0, 214.0, 260.0, 36.0), T21M, FG, Al::L);
             if cx.v.city_edit {
                 if let Some(t) = cx.ui.field(id, r(46.0, 262.0, 305.0, 48.0), "City") {
                     cx.c.city = t.clone();
@@ -209,7 +233,7 @@ fn weather(cx: &mut Cx) {
                     cx.v.city_edit = false;
                 }
             } else {
-                cx.ui.g.text(if cx.c.city.is_empty() { "Click to set your city" } else { "Click to change city" }, r(52.0, 280.0, 300.0, 34.0), T20, DIM.mix(FG, h.t), Al::L);
+                cx.ui.g.text(if cx.c.city.is_empty() { "Click to set your city" } else { "Click to change city" }, r(52.0, 280.0, 300.0, 34.0), T20, FG.a(0.8 + 0.2 * h.t), Al::L);
                 if h.clicked {
                     cx.v.city_edit = true;
                     cx.ui.focus(id, "");
@@ -218,20 +242,10 @@ fn weather(cx: &mut Cx) {
             return;
         }
     };
-    let (icon, tint) = match sky(ok.code) {
-        "Clear" if ok.day => (icons::SUN, 0xB87A12),
-        "Clear" => (icons::MOON, 0x3A3F78),
-        "Rain" => (icons::RAIN, 0x2F5C8A),
-        "Snow" => (icons::SNOW, 0x6C87A8),
-        "Storm" => (icons::STORM, 0x5B4A8A),
-        _ => (icons::CLOUD, 0x5C6673),
-    };
-    let base = cx.ui.th.card;
-    cx.ui.g.gradient(C, 28.0, (C.x, C.y), (C.x + C.w, C.y + C.h * 0.6), &[(0.0, base.mix(hex(tint), 0.75)), (0.5, base.mix(hex(tint), 0.3)), (1.0, base.mix(hex(0x1D3A5F), 0.5))]);
-    cx.ui.g.icon(icon, 78.0, 246.0, 52.0, if ok.day && icon == icons::SUN { hex(0xFFCF4A) } else { FG });
-    cx.ui.g.text(&format!("{}°", ok.temp.round()), r(124.0, 214.0, 150.0, 62.0), St(48.0, 600, false), FG, Al::L);
-    let name = if ok.day && ok.code <= 1 { "Sunny" } else { sky(ok.code) };
-    cx.ui.g.text(&format!("{name} · {}", ok.place), r(52.0, 294.0, 178.0, 34.0), T20, FG, Al::L);
+    sky::weather(cx, C, there(cx, &ok), ok.sun, ok.code, ok.temp);
+    cx.ui.g.text(&format!("{}°", ok.temp.round()), r(50.0, 212.0, 170.0, 66.0), St(52.0, 600, false), FG, Al::L);
+    let name = if ok.day && ok.code <= 1 { "Sunny" } else { crate::net::sky(ok.code) };
+    cx.ui.g.text(&format!("{name} · {}", ok.place), r(52.0, 294.0, 186.0, 34.0), T20, FG, Al::L);
     cx.ui.g.text(&format!("H {}°  L {}°", ok.hi.round(), ok.lo.round()), r(220.0, 294.0, 125.0, 34.0), T20, FG, Al::R);
     if h.clicked {
         cx.v.city_edit = true;
@@ -240,18 +254,19 @@ fn weather(cx: &mut Cx) {
 }
 
 fn battery(cx: &mut Cx) {
-    cx.card(D);
     let Some((p, ac)) = cx.s.sys.battery else {
-        cx.ui.g.icon(icons::BOLT, 416.0, D.cy(), 24.0, DIM);
-        cx.ui.g.text("This PC runs on mains power", r(438.0, D.y, 270.0, D.h), T20, FG, Al::L);
+        sky::tank(cx, D, 0.5, true, hex(0x5AA9FF));
+        cx.ui.g.icon(icons::BOLT, 418.0, D.cy(), 24.0, FG);
+        cx.ui.g.text("This PC runs on mains power", r(440.0, D.y, 268.0, D.h), T20, FG, Al::L);
         return;
     };
     let col = if p <= 20 && !ac { RED } else { GREEN };
-    cx.ui.g.icon(if ac { icons::BOLT } else { icons::BATTERY }, 418.0, D.cy(), 25.0, FG);
-    cx.ui.g.text("This PC", r(442.0, D.y, 110.0, D.h), T21, FG, Al::L);
-    cx.ui.g.rect(r(556.0, D.cy() - 4.0, 76.0, 8.0), 4.0, FG.a(0.15));
-    cx.ui.g.rect(r(556.0, D.cy() - 4.0, (76.0 * p as f32 / 100.0).max(8.0), 8.0), 4.0, col);
-    cx.ui.g.text(&format!("{p}%"), r(630.0, D.y, 68.0, D.h), T21, col, Al::R);
+    sky::tank(cx, D, p as f32 / 100.0, ac && p < 100, col);
+    cx.ui.g.icon(if ac { icons::BOLT } else { icons::BATTERY }, 422.0, D.cy(), 26.0, FG);
+    cx.ui.g.text("This PC", r(446.0, D.cy() - 28.0, 130.0, 28.0), T21M, FG, Al::L);
+    let what = if !ac { "On battery" } else if p < 100 { "Charging" } else { "Fully charged" };
+    cx.ui.g.text(what, r(446.0, D.cy(), 130.0, 26.0), T20, FG.a(0.85), Al::L);
+    cx.ui.g.text(&format!("{p}%"), r(560.0, D.y, 138.0, D.h), St(40.0, 600, false), FG, Al::R);
 }
 
 fn stats(cx: &mut Cx) {
@@ -297,12 +312,13 @@ fn stats(cx: &mut Cx) {
 
 fn timer(cx: &mut Cx) {
     let b = r(383.0, 52.0, 337.0, 283.0);
-    cx.card(b);
+    let rang = cx.v.timer_rang.is_some_and(|t| cx.ui.now - t < 30.0);
+    let left = cx.v.timer.map(|(end, _)| (end - cx.ui.now).max(0.0)).zip(cx.v.timer).map(|(l, (_, total))| (l as f32, (l / total) as f32));
+    sky::dial(cx, b, left, rang && left.is_none());
     cx.ui.g.icon(icons::TIMER, 421.0, 82.0, 23.0, FG);
     cx.ui.g.text("Timer", r(443.0, 64.0, 140.0, 36.0), T21M, FG, Al::L);
     let big = St(58.0, 500, true);
     let mid = r(b.x + 20.0, 116.0, b.w - 20.0, 84.0);
-    let rang = cx.v.timer_rang.is_some_and(|t| cx.ui.now - t < 30.0);
     if let Some((end, total)) = cx.v.timer {
         let left = (end - cx.ui.now).max(0.0);
         cx.ui.g.text(&clock(left.ceil()), mid, big, hex(0xFFB340), Al::C);
@@ -320,7 +336,7 @@ fn timer(cx: &mut Cx) {
     if rang {
         cx.ui.g.text("Time's up", mid, St(40.0, 600, false), hex(0xFFB340), Al::C);
     } else {
-        cx.ui.g.text("0:00", mid, big, FAINT, Al::C);
+        cx.ui.g.text("0:00", mid, big, DIM, Al::C);
     }
     for (i, m) in [1, 5, 10, 15, 25, 60].into_iter().enumerate() {
         let q = r(418.0 + 94.0 * (i % 3) as f32, 218.0 + 54.0 * (i / 3) as f32, 86.0, 44.0);

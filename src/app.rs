@@ -59,6 +59,9 @@ impl App {
         if self.open == on {
             return;
         }
+        if on && !self.open {
+            self.view.near = None;
+        }
         self.open = on;
         if !on {
             self.view.settings = false;
@@ -128,6 +131,23 @@ impl App {
         let _ = self.cmd.ask.send(Ask::Lyrics(song));
     }
 
+    /// Works out the day's festival once per day and country.
+    fn ask_festival(&mut self) {
+        if let Some(Ok(w)) = &self.hub.lock().weather {
+            if !w.country.is_empty() && w.country != self.cfg.near {
+                self.cfg.near = w.country.clone();
+            }
+        }
+        if self.cfg.decor == 0 && !self.view.settings {
+            return;
+        }
+        let key = (crate::world::country(&self.cfg), crate::world::day(crate::world::today()));
+        if key != self.view.fest_asked {
+            crate::world::ask(&self.hub, key.0.clone(), key.1);
+            self.view.fest_asked = key;
+        }
+    }
+
     /// Announces reminders that have come due. Over a fullscreen app it only makes the sound.
     pub fn remind(&mut self, hidden: bool) {
         let now = crate::remind::now();
@@ -182,6 +202,7 @@ impl App {
         self.view.gliding = gliding;
         self.view.wake = None;
         self.ask_words();
+        self.ask_festival();
         let b = self.box_of(self.w.x.max(40.0), self.h.x.max(4.0));
         let target = self.box_of(self.w.target, self.h.target);
         // How open the shape is, 0 to 1.
@@ -326,6 +347,14 @@ impl App {
         self.area = if resting || self.resting { a } else { self.area.union(&a) };
         self.resting = resting;
 
+        if self.view.tab != Tab::Controls {
+            self.view.near = None;
+        }
+        let near = self.view.near.filter(|_| self.open);
+        if near != self.view.near_on {
+            self.view.near_on = near;
+            let _ = self.cmd.near.send(crate::near::Ask::Look(near));
+        }
         let w = &hub.wants;
         let playing = hub.lock().media.as_ref().is_some_and(|m| m.playing);
         w.mic_level.store(self.open && self.view.tab == Tab::Calls, Relaxed);

@@ -2,23 +2,26 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.0.0** · 64-bit Windows 10 and 11 · one 2.2 MB setup file
+**Version 1.1.0** · 64-bit Windows 10 and 11 · one 2.9 MB setup file
 
-![The music tab with lyrics](docs/images/music.png)
+![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
 ## What it does
 
 | Tab | What is there |
 |---|---|
 | Music | What is playing in any app, with controls, seek bar, visualizer and synced lyrics |
-| Web and stream chat | Opens a page or a chat in a small window that stays on top |
+| Web | Your favourite sites, one click away in your own browser |
 | AI agents | Claude Code and Codex sessions: which need you, which are working, which are done |
-| Shelf | Park files, drag them out again, send them to a phone or receive from one by QR code |
+| Shelf | Park files by dropping them or with Browse, drag them out again, send them to a phone or receive from one by QR code |
+| Microphone and camera | White when apps may use them, green while one does, red when muted or blocked |
 | Clipboard | History of text, links, pictures and files, plus saved snippets |
-| Widgets | Clock, to-do, weather, battery, PC stats, timer and reminders |
-| Controls | Brightness, volume, Wi-Fi, Bluetooth and power mode |
+| Widgets | Clock over a lake lit by the real sun and moon, to-do, weather, battery, PC stats, timer and reminders |
+| Weather | An open plain at the city's own time of day, with animals to match: a camel looking for water from 33°, rabbits, sheep, cows, frogs in the rain, a turtle in a storm, penguins in snow, deer in fog, a fox on clear nights |
+| Festive scenes | Small scenes beside the clock on the festivals of nearly 200 countries. The country follows your weather city, or pick one in Settings |
+| Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, black and white screen and power mode |
 | Launcher | Screenshot, snip, record and your own app buttons |
-| Calls | Microphone and speaker levels, camera check, mute everywhere with Ctrl+Alt+M |
+| Calls | Microphone and speaker levels, camera check, mute everywhere with Ctrl+Alt+M, and a switch that turns the camera off for every app |
 
 ![The other tabs](docs/images/tabs.png)
 
@@ -50,10 +53,10 @@ There is no account and no tracking. These are the only things that leave the PC
 
 - **Lyrics:** the title and artist of what is playing go to [lrclib.net](https://lrclib.net), including videos in a browser. Turn this off on the Music tab or in Settings.
 - **Weather:** the city you type and its coordinates go to [Open-Meteo](https://open-meteo.com). Nothing is sent until you enter one.
-- **Web and stream chat:** pages you open there load as in any browser.
+- **Wi-Fi passwords:** what you type goes to Windows, which keeps it with your other networks. The app does not store it.
 - **Phone sharing:** stays on your own network, on a random address that works only while sharing is on. It is plain HTTP, so use it on networks you trust.
 
-Clipboard history is kept in memory only. Entries that password managers mark as private are skipped. Settings are in `%USERPROFILE%\.dynamic-island\config.json` (the app's first name).
+Clipboard history is kept over a restart in `%USERPROFILE%\.dynamic-island\clipboard`, encrypted for your Windows account. Settings can switch that off. Entries that password managers mark as private are skipped. Settings are in `%USERPROFILE%\.dynamic-island\config.json` (the app's first name).
 
 ## Build it
 
@@ -76,7 +79,7 @@ cargo test              # tests
 |---|---|
 | `src/main.rs`, `src/app.rs` | Window, frame loop, and what ties the state to the views |
 | `src/gfx.rs`, `src/ui.rs`, `src/anim.rs` | Drawing, controls and springs |
-| `src/views/` | One file per tab, plus the closed notch, settings and festive scenes |
+| `src/scenes` | The clock's lake and the weather scenes, as shaders. Run `tools\scenes.ps1` after changing them |
 | `src/media.rs`, `audio.rs`, `lyrics.rs`, `agents.rs`, `obs.rs`, `stats.rs`, `system.rs`, `net.rs` | Where the information comes from, on background threads |
 | `src/install.rs` | Install, update and remove. The setup file is this same program |
 | `docs/superpowers/` | Design and plan |
@@ -85,7 +88,11 @@ cargo test              # tests
 
 - Not signed, and not yet tried on Windows 10 or on a second PC.
 - The OBS timer was tested against a stand-in, not OBS itself.
-- Night light and Focus have no public Windows interface, so those tiles open Windows Settings.
+- Turning the camera off or on needs a yes from Windows each time, since it switches the device itself. It stays off after a restart, until you turn it on again.
+- Night light is the notch's own, separate from the one in Windows. Scroll over its tile to change the warmth.
+- Focus switches Windows' Do Not Disturb. It has no public interface, so a future Windows update could break it.
+- Battery, Balanced and Performance switch the power plans in Control Panel. If a PC has no plan for one of them, a copy of Windows' own is added.
+- Brightness of a separate monitor needs DDC/CI, which most have but some keep switched off in their menu.
 
 ## Credits
 

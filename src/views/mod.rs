@@ -5,15 +5,19 @@ mod clips;
 mod idle;
 mod lyrics;
 mod media;
+mod nearby;
 mod panels;
 mod reminders;
+mod festive;
 mod season;
 mod settings;
 mod shelf;
+mod sky;
 mod widgets;
 
 pub use idle::{idle, idle_width};
-pub use season::{season, SCENE_NAMES};
+pub use season::season;
+pub use crate::world::SCENE_NAMES;
 pub use settings::{overlay, OVERLAY};
 pub use widgets::{hm, zones};
 
@@ -35,7 +39,6 @@ pub const SLIT_H: f32 = 10.0;
 pub enum Tab {
     Music,
     Web,
-    Chat,
     Agents,
     Shelf,
     Clips,
@@ -44,10 +47,9 @@ pub enum Tab {
     Launch,
     Calls,
 }
-pub const TABS: [(Tab, &str); 10] = [
+pub const TABS: [(Tab, &str); 9] = [
     (Tab::Music, icons::MUSIC),
     (Tab::Web, icons::GLOBE),
-    (Tab::Chat, icons::CHAT),
     (Tab::Agents, icons::TERMINAL),
     (Tab::Shelf, icons::FOLDER),
     (Tab::Clips, icons::CLIPBOARD),
@@ -60,7 +62,7 @@ pub const TABS: [(Tab, &str); 10] = [
 impl Tab {
     pub fn height(self) -> f32 {
         match self {
-            Tab::Music | Tab::Chat => 279.0,
+            Tab::Music => 279.0,
             Tab::Web => 434.0,
             Tab::Agents => 372.0,
             Tab::Shelf => 290.0,
@@ -75,8 +77,6 @@ impl Tab {
 
 pub enum Action {
     Drag(PathBuf),
-    Drawer { tag: String, title: String, url: String },
-    CloseDrawer,
     Pick(Pick),
     Open(String),
     Screenshot,
@@ -101,6 +101,12 @@ pub struct View {
     pub page: usize,
     pub adding: bool,
     pub city_edit: bool,
+    /// The country list in the settings is open.
+    pub countries: bool,
+    /// Height of everything in the settings card.
+    pub settings_h: f32,
+    /// Country and day last asked about.
+    pub fest_asked: (String, i32),
     pub timer: Option<(f64, f64)>,
     pub timer_rang: Option<f64>,
     pub share: Option<Share>,
@@ -124,7 +130,19 @@ pub struct View {
     /// Reminders already announced, by due time.
     pub announced: i64,
     pub reminded: Option<std::time::Instant>,
-    pub drawer: Option<String>,
+    /// Values just asked for on the tall sliders, and when.
+    pub want: [(f32, f64); 2],
+    /// The clipboard history changed and has yet to be stored.
+    pub clips_at: Option<std::time::Instant>,
+    /// A made-up time of day for sample pictures.
+    pub pretend: Option<i32>,
+    /// The list of networks or devices that covers the tiles.
+    pub near: Option<crate::near::Radio>,
+    /// The one the worker is looking for now.
+    pub near_on: Option<crate::near::Radio>,
+    /// The network whose password is being typed, and whether it can be read.
+    pub near_ask: Option<String>,
+    pub near_show: bool,
     pub autostart: bool,
     pub drag: Option<(Id, f32)>,
     pub bands: [f32; 5],
@@ -135,7 +153,7 @@ pub struct View {
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), drawer: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
     }
 }
 
@@ -203,7 +221,7 @@ pub const M20: St = St(20.0, 400, true);
 /// The row of tab icons.
 pub fn header(cx: &mut Cx) {
     let (step, y) = (41.2, 23.0);
-    let x0 = W / 2.0 - (step * 10.75) / 2.0;
+    let x0 = W / 2.0 - (step * (TABS.len() as f32 + 0.75)) / 2.0;
     for (i, (tab, icon)) in TABS.iter().enumerate() {
         let x = x0 + i as f32 * step;
         let h = cx.ui.hit(("tab", i), r(x - step / 2.0, 0.0, step, 48.0));
@@ -222,7 +240,7 @@ pub fn header(cx: &mut Cx) {
             cx.v.settings = false;
         }
     }
-    let x = x0 + 10.0 * step;
+    let x = x0 + TABS.len() as f32 * step;
     cx.ui.g.rect(r(x - 6.0, 14.0, 1.5, 18.0), 0.5, FG.a(0.2));
     let x = x + step * 0.75;
     let h = cx.ui.hit(("tab", 99), r(x - step / 2.0, 0.0, step, 48.0));
@@ -237,7 +255,6 @@ pub fn body(cx: &mut Cx, tab: Tab) {
     match tab {
         Tab::Music => media::draw(cx),
         Tab::Web => panels::web(cx),
-        Tab::Chat => panels::chat(cx),
         Tab::Agents => agents::draw(cx),
         Tab::Shelf => shelf::draw(cx),
         Tab::Clips => clips::draw(cx),

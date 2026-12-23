@@ -190,6 +190,10 @@ pub fn remove(silent: bool) {
         }
         wipe = all;
     }
+    // A camera this app switched off must not stay off without it.
+    if crate::store::load(&crate::store::file()).camera_off && crate::system::camera_on() == Some(false) {
+        crate::camera::switch(true);
+    }
     stop();
     set_autostart_for(None);
     if let Some(s) = shortcut() {

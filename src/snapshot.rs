@@ -31,11 +31,16 @@ fn sunset() -> Arc<Img> {
     Img::new(n as u32, n as u32, px)
 }
 
-fn save(p: &Path, w: u32, h: u32, px: &[u8]) {
+fn save(p: &Path, w: u32, h: u32, px: &[u8], clear: bool) {
     let mut o = b"BM".to_vec();
     let size = px.len() as u32;
     for v in [54 + size, 0, 54, 40, w, (-(h as i32)) as u32, 1 | 32 << 16, 0, size, 0, 0, 0, 0] {
         o.extend(v.to_le_bytes());
+    }
+    if clear {
+        o.extend(px);
+        let _ = std::fs::write(p, o);
+        return;
     }
     // Flatten onto a sky-like grey, as in the recording.
     for p in px.chunks_exact(4) {
@@ -45,7 +50,8 @@ fn save(p: &Path, w: u32, h: u32, px: &[u8]) {
     let _ = std::fs::write(p, o);
 }
 
-pub fn run(dir: &Path) -> windows::core::Result<()> {
+/// Pictures of everything. Larger than life they keep their clear background, for the README.
+pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     std::fs::create_dir_all(dir).ok();
     let art = sunset();
     let hub = Hub::new();
@@ -53,14 +59,17 @@ pub fn run(dir: &Path) -> windows::core::Result<()> {
         let mut s = hub.lock();
         s.media = Some(Media { title: "Neon Harbor".into(), artist: "Kavi Rao".into(), playing: true, pos: 98.0, at: Instant::now(), len: 213.0, soft: Some(art.shrink(10, 5)), accent: art.accent(), art: Some(art.clone()) });
         s.audio = Audio { volume: 0.7, has_mic: true, out_name: "Speakers".into(), mic_name: "Microphone".into(), out_level: 0.12, mic_level: 0.14, bands: [0.9, 0.7, 0.45, 0.3, 0.1], ..Default::default() };
-        s.sys = System { brightness: Some(1.0), wifi: Some(true), bluetooth: Some(true), battery: Some((100, true)), power: Some(2), call: None };
+        s.sys = System { brightness: Some(1.0), wifi: Some(true), bluetooth: Some(true), battery: Some((100, true)), power: Some(2), focus: Some(false), call: None, mic: Access::Allowed, camera: Some(Access::Allowed), camera_app: None };
         s.stats = Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true };
-        s.weather = Some(Ok(Weather { temp: 20.0, hi: 20.0, lo: 15.0, code: 0, day: true, place: "London".into() }));
+        s.weather = Some(Ok(Weather { temp: 20.0, hi: 20.0, lo: 15.0, code: 0, day: true, place: "London".into(), country: "GB".into(), offset: 0, sun: (375, 1110) }));
     }
     let (media, _a) = channel();
     let (audio, _b) = channel();
     let (sys, _c) = channel();
     let (ask, _d) = channel();
+    let (bright, _g) = channel();
+    let (night, _h) = channel();
+    let (near, _i) = channel();
     let (thumb, _e) = channel();
     let (chore, _f) = channel();
     let files: Vec<PathBuf> = ["Sunset over sea.png", "Launch teaser.mp4", "Night drive.mp3", "Invoice-October.pdf", "Brand kit.zip", "Notes.docx"].iter().map(|n| dir.join("files").join(n)).collect();
@@ -82,9 +91,8 @@ pub fn run(dir: &Path) -> windows::core::Result<()> {
     let mut cfg = Config { city: "London".into(), shelf: files.clone(), ..Default::default() };
     cfg.todos = ["Send the invoice", "Book the dentist"].map(|t| Todo { text: t.into(), done: false }).into();
     cfg.snippets = vec![Snippet { name: "Home address".into(), text: "12 Long Street\nLeeds LS1 4AB".into() }];
-    let scale = 1.0;
-    let g = Gfx::new(None, WIN_W as u32, WIN_H as u32, scale)?;
-    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, ask, thumb, chore }, cfg);
+    let g = Gfx::new(None, (WIN_W * zoom) as u32, (WIN_H * zoom) as u32, zoom)?;
+    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore }, cfg);
     for k in [
         Kind::Image(art.clone(), Arc::new(vec![]), (240, 240)),
         Kind::Colour("#FF2D55".into(), hex(0xFF2D55)),
@@ -107,7 +115,7 @@ pub fn run(dir: &Path) -> windows::core::Result<()> {
             }
         }
         let (w, h, px) = app.ui.g.end_and_read()?;
-        save(&dir.join(format!("{name}.bmp")), w, h, &px);
+        save(&dir.join(format!("{name}.bmp")), w, h, &px, zoom > 1.0);
         // Redrawing only the moving part must give the same picture.
         if let Some(p) = app.ui.live {
             app.ui.dt = 0.0;
@@ -131,8 +139,25 @@ pub fn run(dir: &Path) -> windows::core::Result<()> {
             shot(&mut app, &format!("season-{n}-{k}"))?;
         }
     }
+    app.cfg.decor = 5;
+    for (n, c) in [("us", "RWB"), ("fr", "/BWR"), ("br", "GYB"), ("de", "KRY"), ("za", "RWGYK")] {
+        hub.lock().fest.colours = c;
+        shot(&mut app, &format!("flag-{n}"))?;
+    }
     app.ui.now = 10.0;
     app.cfg.decor = 0;
+    hub.lock().audio.mic_muted = false;
+    use Access::*;
+    for (n, m, c) in [("allowed", Allowed, Allowed), ("inuse", InUse, InUse), ("blocked", Blocked, Blocked), ("camera", Allowed, InUse)] {
+        hub.lock().sys.mic = m;
+        hub.lock().sys.camera = Some(c);
+        shot(&mut app, &format!("access-{n}"))?;
+    }
+    hub.lock().sys.mic = InUse;
+    hub.lock().sys.call = Some(("Teams".into(), 1));
+    shot(&mut app, "access-call")?;
+    hub.lock().sys.call = None;
+    hub.lock().sys.mic = Allowed;
     hub.lock().media = media;
     hub.lock().audio.mic_muted = false;
     app.slit = true;
@@ -143,9 +168,54 @@ pub fn run(dir: &Path) -> windows::core::Result<()> {
         app.view.tab = *t;
         shot(&mut app, &format!("{:02}-{t:?}", i + 1))?;
     }
+    {
+        use crate::near::{Found, Nearby, Radio, What};
+        app.view.tab = Tab::Controls;
+        let f = |name: &str, what, on, known, locked, office| Found { id: name.into(), name: name.into(), what, on, known, locked, office };
+        let nets = vec![f("Home", What::Net(3), true, true, true, false), f("Library", What::Net(2), false, true, true, false), f("Neighbours upstairs with a very long network name to cut off", What::Net(2), false, false, true, false), f("Cafe Guest", What::Net(1), false, false, false, false), f("Campus", What::Net(1), false, false, true, true), f("Far away", What::Net(0), false, false, true, false)];
+        let devs = vec![f("Headphones", What::Audio, true, true, false, false), f("Mouse", What::Mouse, true, true, false, false), f("Pixel", What::Phone, false, false, false, false), f("Keyboard", What::Keyboard, false, true, false, false), f("Speaker", What::Audio, false, false, false, false)];
+        app.view.near = Some(Radio::Wifi);
+        hub.lock().near = Nearby { list: nets.clone(), ..Default::default() };
+        app.settle();
+        shot(&mut app, "near-1-wifi")?;
+        hub.lock().near = Nearby { password: Some(nets[2].id.clone()), note: Some((nets[2].id.clone(), "Could not join. Check the password".into())), list: nets, ..Default::default() };
+        shot(&mut app, "near-2-ask")?;
+        app.ui.focus_buf = "sample-key".into();
+        shot(&mut app, "near-2-password")?;
+        app.ui.focus = None;
+        app.view.near_ask = None;
+        app.view.near = Some(Radio::Bluetooth);
+        hub.lock().near = Nearby { busy: Some("Pixel".into()), pin: Some(("482913".into(), true)), list: devs, ..Default::default() };
+        shot(&mut app, "near-3-pin")?;
+        hub.lock().near = Nearby { looking: true, ..Default::default() };
+        shot(&mut app, "near-4-looking")?;
+        hub.lock().near = Nearby { blocked: true, ..Default::default() };
+        shot(&mut app, "near-5-blocked")?;
+        hub.lock().sys.bluetooth = Some(false);
+        shot(&mut app, "near-6-off")?;
+        hub.lock().sys.bluetooth = Some(true);
+        app.view.near = None;
+    }
     app.view.tab = Tab::Widgets;
+    hub.lock().sys.battery = Some((64, true));
+    for (n, code) in [("clear", 0), ("partly", 2), ("cloudy", 3), ("fog", 45), ("rain", 63), ("snow", 75), ("storm", 95), ("hot", 1)] {
+        for (h, m) in [("1-morning", 385), ("2-noon", 760), ("3-evening", 1100), ("4-night", 1380)] {
+            if let Some(Ok(w)) = &mut hub.lock().weather {
+                (w.code, w.day) = (code, m < 1110 && m > 375);
+                w.temp = match n { "hot" => 41.0, "snow" => -3.0, _ => 20.0 };
+            }
+            app.view.pretend = Some(m);
+            app.ui.now = 13.1;
+            shot(&mut app, &format!("sky-{n}-{h}"))?;
+        }
+    }
+    app.view.pretend = None;
+    app.ui.now = 10.0;
     app.view.page = 1;
     shot(&mut app, "10-Stats")?;
+    app.view.timer = Some((250.0, 300.0));
+    shot(&mut app, "10-Timer")?;
+    app.view.timer = None;
     use crate::remind::{now, Reminder, Repeat};
     let mk = |t: &str, d: i64, repeat| Reminder { text: t.into(), at: now() + d, due: now() + d, repeat };
     app.view.page = 2;

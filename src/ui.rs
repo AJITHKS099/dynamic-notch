@@ -61,7 +61,7 @@ pub struct Ui {
     pub live: Option<[i32; 4]>,
     pub hand: bool,
     active: Option<Id>,
-    fades: HashMap<Id, f32>,
+    pub fades: HashMap<Id, f32>,
     pub focus: Option<Id>,
     pub focus_buf: String,
     pub typed: Vec<char>,
@@ -100,7 +100,7 @@ impl Ui {
 
     /// True when the control being pressed is the focused text field, or just gave focus away.
     pub fn pressing_focus(&self) -> bool {
-        self.active.is_some() && self.active == self.focus
+        self.active.is_some() && (self.active == self.focus || self.active.is_some_and(|a| a.0 == "keep"))
     }
 
     pub fn dragging(&self) -> bool {
@@ -179,6 +179,13 @@ impl Ui {
 
     /// Text field. Returns the text when Enter is pressed.
     pub fn field(&mut self, id: Id, b: R, hint: &str) -> Option<String> {
+        self.entry(id, b, hint, None)
+    }
+    /// The same for a password: shown as dots, taken as typed, and not kept.
+    pub fn secret(&mut self, id: Id, b: R, hint: &str, shown: bool) -> Option<String> {
+        self.entry(id, b, hint, Some(shown))
+    }
+    fn entry(&mut self, id: Id, b: R, hint: &str, secret: Option<bool>) -> Option<String> {
         let h = self.hit(id, b);
         if h.clicked && self.focus != Some(id) {
             self.focus(id, "");
@@ -193,7 +200,7 @@ impl Ui {
             for c in std::mem::take(&mut self.typed) {
                 match c {
                     '\r' => {
-                        done = Some(self.focus_buf.trim().to_string());
+                        done = Some(if secret.is_some() { std::mem::take(&mut self.focus_buf) } else { self.focus_buf.trim().to_string() });
                         self.focus = None;
                         break;
                     }
@@ -208,7 +215,7 @@ impl Ui {
                     _ => {}
                 }
             }
-            let buf = self.focus_buf.clone();
+            let buf = if secret == Some(false) { "\u{2022}".repeat(self.focus_buf.chars().count()) } else { self.focus_buf.clone() };
             let w = self.g.measure(&buf, st);
             let shift = (w - inner.w + 4.0).max(0.0);
             self.g.clip(inner);

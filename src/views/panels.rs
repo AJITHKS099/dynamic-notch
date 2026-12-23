@@ -1,7 +1,7 @@
-//! Web, chat, quick controls, launcher and calls.
+//! Web, quick controls, launcher and calls.
 
 use super::*;
-use crate::net::{chat_url, site_name, tidy_url};
+use crate::net::{site_name, tidy_url};
 use crate::store::Site;
 
 fn brand(url: &str) -> (Col, &'static str) {
@@ -52,7 +52,8 @@ pub fn web(cx: &mut Cx) {
             }
         }
         if h.clicked && !del {
-            cx.act.push(Action::Drawer { tag: s.url.clone(), title: s.name, url: s.url });
+            cx.act.push(Action::Open(s.url));
+            cx.act.push(Action::Collapse);
         }
     }
     let b = at(n);
@@ -78,43 +79,30 @@ pub fn web(cx: &mut Cx) {
             cx.v.adding = false;
         }
     } else {
-        cx.ui.g.text("Add a site: any page, signed in, one click away.", r(30.0, 380.0, 690.0, 32.0), T20, FG, Al::L);
-    }
-}
-
-pub fn chat(cx: &mut Cx) {
-    let b = r(30.0, 52.0, 690.0, 130.0);
-    cx.card(b);
-    let on = cx.v.drawer.as_deref() == Some("chat");
-    let ok = chat_url(&cx.c.chat);
-    cx.ui.g.ring(68.0, b.cy(), 14.0, 2.5, if on { GREEN } else { FAINT });
-    if on {
-        cx.ui.g.circle(68.0, b.cy(), 7.0, GREEN);
-    }
-    let line = if on { format!("Showing chat for {}.", cx.c.chat) } else { "Chat overlay is stopped.".into() };
-    cx.ui.g.text(&line, r(106.0, b.y, 590.0, b.h), St(23.0, 400, false), FG, Al::L);
-    let p = r(30.0, 205.0, 122.0, 46.0);
-    if on {
-        if cx.ui.button(("chatgo", 0), p, icons::CLOSE, "Stop", hex(0x2A2A2A), FG) {
-            cx.act.push(Action::CloseDrawer);
-        }
-    } else {
-        let live = ok.is_some();
-        if cx.ui.button(("chatgo", 0), p, icons::PLAY, "Start", if live { FG } else { hex(0x3A3A3A) }, if live { DARK } else { DIM }) {
-            match ok {
-                Some(url) => cx.act.push(Action::Drawer { tag: "chat".into(), title: "Chat".into(), url }),
-                None => cx.ui.focus(("chatfield", 0), ""),
-            }
-        }
-    }
-    let id = ("chatfield", 0);
-    let hint = if cx.c.chat.is_empty() { "Twitch channel or YouTube live link".to_string() } else { cx.c.chat.clone() };
-    if let Some(t) = cx.ui.field(id, r(168.0, 205.0, 552.0, 46.0), &hint) {
-        cx.c.chat = t;
+        cx.ui.g.text("Pages open in your own browser.", r(30.0, 380.0, 690.0, 32.0), T20, FG, Al::L);
     }
 }
 
 pub fn controls(cx: &mut Cx) {
+    // The tiles and the list behind an arrow take each other's place.
+    let list = cx.v.near;
+    let t = cx.ui.fade(("nearin", 0), list.is_some(), 15.0);
+    let (seen, shift) = if list.is_some() { (t, (1.0 - t) * 26.0) } else { (1.0 - t, t * -26.0) };
+    if seen < 1.0 {
+        cx.ui.g.layer(None, r(0.0, 46.0, W, 334.0), seen);
+    }
+    cx.ui.enter(shift, 0.0);
+    match list {
+        Some(l) => nearby::draw(cx, l),
+        None => tiles(cx),
+    }
+    cx.ui.leave(shift, 0.0);
+    if seen < 1.0 {
+        cx.ui.g.unlayer();
+    }
+}
+
+fn tiles(cx: &mut Cx) {
     let (sys, au) = (cx.s.sys.clone(), cx.s.audio.clone());
     // Tall sliders.
     for (i, (level, icon)) in [(sys.brightness, icons::SUN), (Some(au.volume), if au.muted { icons::VOLUME_OFF } else { icons::VOLUME })].into_iter().enumerate() {
@@ -127,40 +115,55 @@ pub fn controls(cx: &mut Cx) {
             cx.ui.g.text("n/a", r(b.x, b.y + 12.0, b.w, 32.0), M20, FAINT, Al::C);
             continue;
         };
+        // For a moment after a change the wish counts, not what Windows still reports.
+        let (wish, at) = cx.v.want[i];
+        let base = if cx.ui.now - at < 1.5 { wish } else { level };
         let mut v = h.held.then(|| (1.0 - (cx.ui.inp.y - b.y) / b.h).clamp(0.0, 1.0));
         if h.hover && cx.ui.inp.wheel != 0.0 {
-            v = Some((level + cx.ui.inp.wheel * 0.05).clamp(0.0, 1.0));
+            v = Some((base + cx.ui.inp.wheel * 0.05).clamp(0.0, 1.0));
         }
         if let Some(v) = v {
+            // Brightness is set on letting go (see `bright`); volume follows along.
             if i == 0 {
-                let _ = cx.cmd.sys.send(SysCmd::Brightness(v));
-                cx.s.sys.brightness = Some(v);
-            } else {
+                if !h.held || cx.ui.inp.released {
+                    let _ = cx.cmd.bright.send(crate::bright::Want::Level(v, h.held));
+                }
+            } else if (v - wish).abs() >= 0.004 || at == 0.0 || cx.ui.inp.released {
                 let _ = cx.cmd.audio.send(AudioCmd::Volume(v));
             }
+            cx.v.want[i] = (v, cx.ui.now.max(0.001));
         }
-        let shown = cx.dragged(id, v, level);
+        let to = v.unwrap_or(base);
+        let e = cx.ui.scroll.entry(["tall0", "tall1"][i]).or_insert((to, 0.0));
+        e.0 = crate::anim::ease(e.0, to, if h.held { 45.0 } else { 18.0 }, cx.ui.dt);
+        let shown = e.0;
+        cx.ui.moving |= shown != to;
         let y = b.y + b.h * (1.0 - shown);
         cx.ui.g.clip(r(b.x, y, b.w, b.h - (y - b.y)));
         cx.ui.g.rect(b, 28.0, FG.mix(hex(0xFFFFFF), h.t));
         cx.ui.g.unclip();
         let ink = |edge: f32| if y < edge { DARK } else { FG };
         cx.ui.g.icon(icon, b.cx(), b.y + b.h - 32.0, 32.0, ink(b.y + b.h - 32.0));
-        cx.ui.g.text(&format!("{}%", (shown * 100.0).round()), r(b.x, b.y + 12.0, b.w, 32.0), M20, ink(b.y + 28.0), Al::C);
+        cx.ui.g.text(&format!("{}%", (to * 100.0).round()), r(b.x, b.y + 12.0, b.w, 32.0), M20, ink(b.y + 28.0), Al::C);
     }
     let onoff = |v: Option<bool>| v.map_or("Not found", |v| if v { "On" } else { "Off" }).to_string();
-    let (bat, plug) = match sys.battery {
-        Some((p, ac)) => (format!("{p}%"), if ac { "Plugged in" } else { "On battery" }),
-        None => ("Power".into(), "Plugged in"),
+    // Scrolling over the night light makes it warmer or cooler.
+    let over = r(580.0, 52.0, 140.0, 104.0).has(cx.ui.inp.x, cx.ui.inp.y);
+    if over && cx.c.night && cx.ui.inp.wheel != 0.0 {
+        cx.c.warmth = (cx.c.warmth + cx.ui.inp.wheel * 0.05).clamp(0.0, 1.0);
+        let _ = cx.cmd.night.send((true, cx.c.warmth, cx.c.mono));
+    }
+    let night = match (cx.c.night, over) {
+        (true, true) => format!("Scroll: {:.0}%", cx.c.warmth * 100.0),
+        (on, _) => onoff(Some(on)),
     };
-    let ac = sys.battery.is_none_or(|b| b.1);
     let tiles: [(&'static str, String, String, Col, bool); 6] = [
         (icons::WIFI, "Wi-Fi".into(), onoff(sys.wifi), BLUE, sys.wifi == Some(true)),
         (icons::BLUETOOTH, "Bluetooth".into(), onoff(sys.bluetooth), BLUE, sys.bluetooth == Some(true)),
-        (icons::MOON, "Night light".into(), "Settings".into(), BLUE, false),
-        (icons::BELL_OFF, "Focus".into(), "Settings".into(), BLUE, false),
+        (icons::MOON, "Night light".into(), night, hex(0xFF9A3C), cx.c.night),
+        (icons::BELL_OFF, "Focus".into(), sys.focus.map_or("Not found", |f| if f { "On" } else { "Off" }).into(), hex(0x8E7BFF), sys.focus == Some(true)),
         (if au.muted { icons::VOLUME_OFF } else { icons::VOLUME }, "Mute".into(), if au.muted { "Muted" } else { "Sound on" }.into(), hex(0xFF9F0A), au.muted),
-        (if ac { icons::BOLT } else { icons::BATTERY }, bat, plug.into(), GREEN, false),
+        (icons::CONTRAST, "B&W screen".into(), onoff(Some(cx.c.mono)), hex(0x9A9AA2), cx.c.mono),
     ];
     for (i, (icon, a, b2, col, on)) in tiles.into_iter().enumerate() {
         let b = r(270.0 + 155.0 * (i % 3) as f32, 52.0 + 119.0 * (i / 3) as f32, 140.0, 104.0);
@@ -168,11 +171,20 @@ pub fn controls(cx: &mut Cx) {
         let lit = cx.ui.fade(("tileon", i), on, 14.0);
         let base = cx.ui.th.card;
         cx.ui.g.rect(b, 28.0, base.mix(FG, 0.08 * h.t).mix(base.mix(col, 0.3 + 0.1 * h.t), lit));
-        let green = i == 5 && ac;
-        cx.ui.g.circle(b.x + 35.0, b.y + 34.0, 21.5, if green { GREEN.a(0.22) } else { FG.a(0.1).mix(col, lit) });
-        cx.ui.g.icon(icon, b.x + 35.0, b.y + 34.0, 25.0, if green { GREEN } else { FG });
+        cx.ui.g.circle(b.x + 35.0, b.y + 34.0, 21.5, FG.a(0.1).mix(col, lit));
+        cx.ui.g.icon(icon, b.x + 35.0, b.y + 34.0, 25.0, FG);
         cx.ui.g.text(&a, r(b.x + 16.0, b.y + 53.0, 122.0, 26.0), T21, FG, Al::L);
         cx.ui.g.text(&b2, r(b.x + 16.0, b.y + 74.0, 122.0, 25.0), T20, FG.a(0.85), Al::L);
+        // The arrow to what is in reach.
+        if (i == 0 && sys.wifi.is_some()) || (i == 1 && sys.bluetooth.is_some()) {
+            let q = r(b.x + b.w - 50.0, b.y + 12.0, 44.0, 44.0);
+            let h = cx.ui.hit(("tilego", i), q);
+            cx.ui.g.circle(q.cx(), q.cy(), 17.0, FG.a(0.10 + 0.16 * h.t));
+            cx.ui.g.icon(icons::RIGHT, q.cx() + 1.0, q.cy(), 21.0, FG);
+            if h.clicked {
+                nearby::open(cx, [crate::near::Radio::Wifi, crate::near::Radio::Bluetooth][i]);
+            }
+        }
         if h.clicked {
             match i {
                 0 => {
@@ -187,12 +199,23 @@ pub fn controls(cx: &mut Cx) {
                         cx.s.sys.bluetooth = Some(!w);
                     }
                 }
-                2 => cx.act.push(Action::Open("ms-settings:nightlight".into())),
-                3 => cx.act.push(Action::Open("ms-settings:quiethours".into())),
+                2 => {
+                    cx.c.night = !cx.c.night;
+                    let _ = cx.cmd.night.send((cx.c.night, cx.c.warmth, cx.c.mono));
+                }
+                3 => {
+                    if let Some(f) = sys.focus {
+                        let _ = cx.cmd.sys.send(SysCmd::Focus(!f));
+                        cx.s.sys.focus = Some(!f);
+                    }
+                }
                 4 => {
                     let _ = cx.cmd.audio.send(AudioCmd::ToggleMute);
                 }
-                _ => cx.act.push(Action::Open("ms-settings:powersleep".into())),
+                _ => {
+                    cx.c.mono = !cx.c.mono;
+                    let _ = cx.cmd.night.send((cx.c.night, cx.c.warmth, cx.c.mono));
+                }
             }
         }
     }
@@ -294,20 +317,37 @@ pub fn calls(cx: &mut Cx) {
     };
     let level = glide("mic", if au.mic_muted { 0.0 } else { au.mic_level.sqrt() });
     let out = glide("out", au.out_level.sqrt());
-    let (x, y) = (150.0, 163.0);
+    // Two big switches: every app's microphone, and every app's camera.
     let on = au.has_mic && !au.mic_muted;
-    let col = if !au.has_mic { FAINT } else if on { GREEN } else { RED };
-    let h = cx.ui.hit(("mic", 0), r(x - 62.0, y - 62.0, 124.0, 124.0));
-    cx.ui.g.glow(x, y, 68.0 + 16.0 * level, col.a(0.35 + 0.5 * level));
-    let bg = cx.ui.th.bg;
-    cx.ui.g.circle(x, y, 59.0, bg.mix(col, 0.24 + 0.08 * h.t));
-    cx.ui.g.ring(x, y, 59.0, 3.5, col.a(0.85));
-    cx.ui.g.icon(if on { icons::MIC } else { icons::MIC_OFF }, x, y, 48.0, FG);
-    let (a, b) = if !au.has_mic { ("No microphone", "Plug one in") } else if !on { ("Muted everywhere", "Click to unmute") } else if level > 0.12 { ("Hearing you", "Click to mute") } else { ("Microphone on", "Click to mute") };
-    cx.ui.g.text(a, r(20.0, 236.0, 260.0, 28.0), T21, col, Al::C);
-    cx.ui.g.text(b, r(20.0, 262.0, 260.0, 28.0), T20, FG, Al::C);
-    if h.clicked && au.has_mic {
-        let _ = cx.cmd.audio.send(AudioCmd::ToggleMic);
+    let mic = if !au.has_mic { ("No mic", "Plug one in", FAINT) } else if !on { ("Mic muted", "Unmute", RED) } else { (if level > 0.12 { "Hearing you" } else { "Mic on" }, "Mute", GREEN) };
+    let cam = cx.s.sys.camera;
+    let asking = crate::camera::ASKING.load(std::sync::atomic::Ordering::Relaxed);
+    let camera = match cam {
+        None => ("No camera", "Plug one in", FAINT),
+        Some(_) if asking => ("Asking you", "See the prompt", hex(0xFF9F0A)),
+        Some(Access::Blocked) => ("Camera off", "Turn on", RED),
+        Some(Access::InUse) => ("Camera in use", "Turn off", GREEN),
+        Some(Access::Allowed) => ("Camera on", "Turn off", GREEN),
+    };
+    let seen = cam.is_some_and(|c| c != Access::Blocked);
+    for (i, (x, (a, b, col), icon, level, there)) in [(84.0, mic, if on { icons::MIC } else { icons::MIC_OFF }, level, au.has_mic), (216.0, camera, if seen { icons::VIDEO } else { icons::VIDEO_OFF }, (cam == Some(Access::InUse)) as i32 as f32 * 0.4, cam.is_some() && !asking)].into_iter().enumerate() {
+        let y = 150.0;
+        let h = cx.ui.hit(("mic", i), r(x - 54.0, y - 54.0, 108.0, 108.0));
+        cx.ui.g.glow(x, y, 56.0 + 14.0 * level, col.a(0.35 + 0.5 * level));
+        let bg = cx.ui.th.bg;
+        cx.ui.g.circle(x, y, 49.0, bg.mix(col, 0.24 + 0.08 * h.t));
+        cx.ui.g.ring(x, y, 49.0, 3.0, col.a(0.85));
+        cx.ui.g.icon(icon, x, y, 40.0, FG);
+        cx.ui.g.text(a, r(x - 66.0, 212.0, 132.0, 28.0), T21, col, Al::C);
+        cx.ui.g.text(b, r(x - 66.0, 238.0, 132.0, 28.0), T20, FG, Al::C);
+        if h.clicked && there {
+            if i == 0 {
+                let _ = cx.cmd.audio.send(AudioCmd::ToggleMic);
+            } else {
+                cx.c.camera_off = seen;
+                let _ = cx.cmd.sys.send(SysCmd::Camera(!seen));
+            }
+        }
     }
 
     let (t, sub) = match &cx.s.sys.call {
@@ -352,5 +392,8 @@ pub fn calls(cx: &mut Cx) {
     let c = cx.ui.th.card;
     if cx.ui.button(("cam", 0), b, icons::CAMERA, "Check camera", c, FG) {
         cx.act.push(Action::Open("microsoft.windows.camera:".into()));
+    }
+    if let Some(app) = &cx.s.sys.camera_app {
+        cx.ui.g.text(&format!("{app} is filming"), r(526.0, 257.0, 194.0, 50.0), T20, GREEN, Al::L);
     }
 }

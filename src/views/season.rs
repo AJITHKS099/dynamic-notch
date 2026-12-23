@@ -1,62 +1,23 @@
 //! Small scenes for the gap in the closed notch, chosen by the date.
 //! Each is a pure function of time, so frames can be skipped or paused freely.
 
+use super::festive::*;
 use super::*;
 use crate::anim::smooth;
+use crate::world::{Fest, Scene, Scene::*, SCENES};
 use std::f32::consts::{PI, TAU};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Scene {
-    Snow,
-    Fireworks,
-    Kites,
-    Tricolour,
-    Hearts,
-    Holi,
-    Diwali,
-}
-use Scene::*;
-pub const SCENES: [Scene; 7] = [Snow, Fireworks, Kites, Tricolour, Hearts, Holi, Diwali];
-pub const SCENE_NAMES: [&str; 7] = ["Snow", "Fireworks", "Kites", "Tricolour", "Hearts", "Holi", "Diwali"];
-
-// These two follow the moon. Extend the lists after 2031.
-const HOLI: [(i32, i32, i32); 5] = [(2027, 3, 22), (2028, 3, 11), (2029, 3, 1), (2030, 3, 20), (2031, 3, 9)];
-const DIWALI: [(i32, i32, i32); 5] = [(2027, 10, 29), (2028, 10, 17), (2029, 11, 5), (2030, 10, 26), (2031, 11, 14)];
-
-/// Days since a fixed point, for comparing dates across months.
-fn day((y, m, d): (i32, i32, i32)) -> i32 {
-    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
-    365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (153 * m + 2) / 5 + d
-}
-
-pub fn on_date(date: (i32, i32, i32)) -> Option<Scene> {
-    let near = |list: &[(i32, i32, i32)], before: i32, after: i32| list.iter().any(|f| (-before..=after).contains(&(day(date) - day(*f))));
-    match (date.1, date.2) {
-        (12, 15..=29) => Some(Snow),
-        (12, 30..) | (1, 1..=2) => Some(Fireworks),
-        (1, 13..=15) => Some(Kites),
-        (1, 25..=26) | (8, 14..=15) => Some(Tricolour),
-        (2, 13..=14) => Some(Hearts),
-        _ if near(&HOLI, 1, 1) => Some(Holi),
-        _ if near(&DIWALI, 2, 1) => Some(Diwali),
-        _ => None,
-    }
-}
-
 /// The scene for the `decor` setting: 0 off, 1 by date, then a fixed one.
-fn chosen(decor: usize) -> Option<Scene> {
+fn chosen(decor: usize, today: Option<Fest>) -> Option<Scene> {
     match decor {
         0 => None,
-        1 => {
-            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-            on_date((t.wYear as i32, t.wMonth as i32, t.wDay as i32))
-        }
+        1 => today.map(|f| f.1),
         n => SCENES.get(n - 2).copied(),
     }
 }
 
 /// Windows' own "Animation effects" switch.
-fn motion_allowed() -> bool {
+pub fn motion_allowed() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let mut on = windows::core::BOOL(1);
     let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
@@ -64,12 +25,12 @@ fn motion_allowed() -> bool {
 }
 
 pub fn season(cx: &mut Cx, b: R) {
-    let Some(s) = chosen(cx.c.decor).filter(|_| b.w > 50.0) else { return };
+    let Some(s) = chosen(cx.c.decor, cx.s.fest.now).filter(|_| b.w > 50.0) else { return };
     let low = cx.s.sys.battery.is_some_and(|(p, ac)| !ac && p <= 20);
     let still = low || !motion_allowed();
     let t = if still { 5.2 } else { (cx.ui.now % 7200.0) as f32 };
     if !still {
-        cx.ui.calm = if s == Fireworks || s == Holi { 1.0 / 41.0 } else { 1.0 / 33.0 };
+        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins) { 1.0 / 41.0 } else { 1.0 / 33.0 };
     }
     cx.v.gap = Some((b, cx.ui.g.pixels(r(b.x - 5.0, b.y, b.w + 10.0, b.h))));
     let g = &cx.ui.g;
@@ -81,31 +42,42 @@ pub fn season(cx: &mut Cx, b: R) {
         Snow => snow(g, b, t),
         Fireworks => fireworks(g, b, t),
         Kites => kites(g, b, t),
-        Tricolour => tricolour(g, b, t, cx.ui.th.bg),
+        Colours => colours(g, b, t, cx.ui.th.bg, cx.s.fest.colours),
         Hearts => hearts(g, b, t),
         Holi => holi(g, b, t),
         Diwali => diwali(g, b, t),
+        Lanterns => lanterns(g, b, t),
+        Crescent => crescent(g, b, t),
+        Eggs => eggs(g, b, t),
+        Pumpkins => pumpkins(g, b, t),
+        Blossom => blossom(g, b, t),
+        Water => water(g, b, t),
+        Confetti => confetti(g, b, t),
+        Banners => banners(g, b, t, cx.ui.th.bg),
+        Leaves => leaves(g, b, t),
+        Clover => clover(g, b, t),
+        Candles => candles(g, b, t),
     }
     g.unclip();
 }
 
 /// A repeatable random number from 0 to 1.
-fn rnd(a: i32, b: i32) -> f32 {
+pub fn rnd(a: i32, b: i32) -> f32 {
     let mut h = (a as u32).wrapping_mul(0x9E37_79B1) ^ (b as u32).wrapping_mul(0x85EB_CA77);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     ((h ^ (h >> 15)) & 0xFFFF) as f32 / 65535.0
 }
 /// Even spacing for a handful of things, without an obvious pattern.
-fn spread(i: i32) -> f32 {
+pub fn spread(i: i32) -> f32 {
     (i as f32 * 0.618_034).fract()
 }
 /// Fades things out toward the clock and the icons.
-fn edge(b: R, x: f32) -> f32 {
+pub fn edge(b: R, x: f32) -> f32 {
     smooth(0.0, 14.0, x - b.x) * smooth(0.0, 14.0, b.x + b.w - x)
 }
 /// Light around a flame or a flash, brightest in the middle.
-fn halo(g: &Gfx, x: f32, y: f32, rad: f32, c: Col) {
+pub fn halo(g: &Gfx, x: f32, y: f32, rad: f32, c: Col) {
     for k in 1..=14 {
         g.circle(x, y, rad * (k as f32 / 14.0).powf(1.25), c.a(c.3 / 14.0));
     }
@@ -204,9 +176,26 @@ fn kites(g: &Gfx, b: R, t: f32) {
     }
 }
 
-/// Three ribbons in the colours of the Indian flag.
-fn tricolour(g: &Gfx, b: R, t: f32, bg: Col) {
+/// A waving ribbon in a country's colours, one above the other or side by side.
+fn colours(g: &Gfx, b: R, t: f32, bg: Col, list: &str) {
+    let side = list.starts_with('/');
+    let hues: Vec<Col> = if list.len() < 2 { "OWG" } else { list.trim_start_matches('/') }
+        .chars()
+        .map(|c| match c {
+            'R' => hex(0xE23B44),
+            'W' => hex(0xF4F1EA),
+            'B' => hex(0x2F62D9),
+            'G' => hex(0x2FA84F),
+            'Y' => hex(0xFFCB3D),
+            'O' => hex(0xFF9A3C),
+            'L' => hex(0x74C4F2),
+            'M' => hex(0x9C2B45),
+            // Black, light enough to be seen on the notch.
+            _ => hex(0x4B4B52),
+        })
+        .collect();
     let n = (b.w / 2.0) as i32;
+    let each = 24.6 / hues.len() as f32;
     for i in 0..n {
         let x = b.x + i as f32 * 2.0;
         let p = i as f32 / n as f32;
@@ -214,8 +203,14 @@ fn tricolour(g: &Gfx, b: R, t: f32, bg: Col) {
         let y = b.cy() + ph.sin() * 4.2 + (ph * 0.5 + 1.0).sin() * 1.8;
         // Folds catch the light on one side.
         let light = 0.84 + 0.16 * ph.cos();
-        for (k, c) in [hex(0xFF9A3C), hex(0xF4F1EA), hex(0x2FA84F)].into_iter().enumerate() {
-            g.rect(r(x, y - 12.0 + k as f32 * 8.3, 3.5, 7.4), 0.0, hex(0).mix(c, light));
+        if side {
+            // The outer colours also fill the ends that fade away.
+            let q = ((p - 0.14) / 0.72).clamp(0.0, 0.999);
+            g.rect(r(x, y - 12.3, 3.5, 24.6), 0.0, hex(0).mix(hues[(q * hues.len() as f32) as usize], light));
+        } else {
+            for (k, c) in hues.iter().enumerate() {
+                g.rect(r(x, y - 12.3 + k as f32 * each, 3.5, each - if hues.len() < 4 { 0.9 } else { 0.0 }), 0.0, hex(0).mix(*c, light));
+            }
         }
     }
     // The ends melt into the notch.
@@ -299,39 +294,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scenes_follow_the_calendar() {
-        for (d, s) in [
-            ((2026, 12, 14), None),
-            ((2026, 12, 23), Some(Snow)),
-            ((2026, 12, 31), Some(Fireworks)),
-            ((2027, 1, 1), Some(Fireworks)),
-            ((2027, 1, 3), None),
-            ((2027, 1, 14), Some(Kites)),
-            ((2027, 1, 26), Some(Tricolour)),
-            ((2027, 1, 27), None),
-            ((2027, 2, 14), Some(Hearts)),
-            ((2027, 8, 15), Some(Tricolour)),
-            ((2027, 10, 26), None),
-            ((2027, 10, 27), Some(Diwali)),
-            ((2027, 10, 30), Some(Diwali)),
-        ] {
-            assert_eq!(on_date(d), s, "{d:?}");
-        }
-    }
-
-    #[test]
-    fn festivals_cross_month_ends() {
-        assert_eq!(on_date((2029, 2, 28)), Some(Holi), "the day before 1 March");
-        assert_eq!(on_date((2028, 2, 29)), None);
-        assert_eq!(day((2028, 3, 1)) - day((2028, 2, 28)), 2);
-        assert_eq!(day((2027, 1, 1)) - day((2026, 12, 31)), 1);
-    }
-
-    #[test]
     fn setting_picks_a_scene() {
-        assert_eq!(chosen(0), None);
-        assert_eq!(chosen(2), Some(Snow));
-        assert_eq!(chosen(8), Some(Diwali));
-        assert_eq!(chosen(99), None);
+        assert_eq!(chosen(0, Some(("", Snow))), None);
+        assert_eq!(chosen(2, None), Some(Snow));
+        assert_eq!(chosen(8, None), Some(Diwali));
+        assert_eq!(chosen(99, None), None);
+        assert_eq!(chosen(1, Some(("", Eggs))), Some(Eggs));
+        assert_eq!(chosen(1, None), None);
     }
 }

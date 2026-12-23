@@ -14,8 +14,11 @@ pub fn idle_width(s: &Shared, c: &Config, v: &View, slit: bool) -> f32 {
         560.0
     } else if s.obs.rec.is_some() || s.obs.live.is_some() || s.media.is_some() || s.sys.call.is_some() || v.timer.is_some() {
         397.0
-    } else {
+    } else if slit {
         330.0
+    } else {
+        // Room for a scene beside the microphone and camera.
+        372.0
     }
 }
 
@@ -27,6 +30,7 @@ pub fn idle(cx: &mut Cx, w: f32) {
     let bell = cx.c.reminders.iter().any(|r| r.due <= crate::remind::now());
     let obs = cx.s.obs.rec.clone().map(|r| ("REC", r)).or(cx.s.obs.live.clone().map(|r| ("LIVE", r)));
     let call = cx.s.sys.call.clone();
+    let on_call = call.is_some();
     let media = cx.s.media.clone();
     let mono = St(21.0, 500, true);
     let (mut clock_only, mut gap) = (false, 0.0);
@@ -82,9 +86,20 @@ pub fn idle(cx: &mut Cx, w: f32) {
         cx.ui.g.text(&format!("{p}%"), r(w - 130.0, 0.0, 106.0, IDLE_H), St(22.0, 500, false), c, Al::R);
         right -= 74.0;
     }
-    if cx.s.audio.mic_muted {
-        cx.ui.g.icon(icons::MIC_OFF, right - 10.0, cy, 24.0, RED);
-        right -= 24.0;
+    // White: apps may use it. Green: one does. Red: none can.
+    let muted = cx.s.audio.mic_muted;
+    let mic = if muted { Access::Blocked } else { cx.s.sys.mic };
+    // During a call the green microphone is already on the left.
+    let mic = (cx.s.audio.has_mic && !(on_call && mic == Access::InUse)).then_some(mic);
+    for (state, on, off) in [(mic, icons::MIC, icons::MIC_OFF), (cx.s.sys.camera, icons::VIDEO, icons::VIDEO_OFF)] {
+        let Some(state) = state else { continue };
+        let (icon, c) = match state {
+            Access::Allowed => (on, FG),
+            Access::InUse => (on, GREEN),
+            Access::Blocked => (off, RED),
+        };
+        cx.ui.g.icon(icon, right - 10.0, cy, 23.0, c);
+        right -= 31.0;
     }
     if bell {
         cx.ui.g.icon(icons::BELL, right - 10.0, cy, 24.0, hex(0xFFB340));
