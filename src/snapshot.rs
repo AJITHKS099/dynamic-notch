@@ -72,6 +72,9 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     let (near, _i) = channel();
     let (thumb, _e) = channel();
     let (chore, _f) = channel();
+    let (update, _j) = channel();
+    let (notify, _k) = channel();
+    let (battery, _l) = channel();
     let files: Vec<PathBuf> = ["Sunset over sea.png", "Launch teaser.mp4", "Night drive.mp3", "Invoice-October.pdf", "Brand kit.zip", "Notes.docx"].iter().map(|n| dir.join("files").join(n)).collect();
     std::fs::create_dir_all(dir.join("files")).ok();
     for f in &files {
@@ -88,11 +91,11 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
             mk("d", Maker::Claude, Mood::Done, "Older", "api", crate::icons::CHECK, "", 9000),
         ];
     }
-    let mut cfg = Config { city: "London".into(), shelf: files.clone(), log: Some(false), ..Default::default() };
+    let mut cfg = Config { city: "London".into(), shelf: files.clone(), log: Some(false), welcomed: true, ..Default::default() };
     cfg.todos = ["Send the invoice", "Book the dentist"].map(|t| Todo { text: t.into(), done: false }).into();
     cfg.snippets = vec![Snippet { name: "Home address".into(), text: "12 Long Street\nLeeds LS1 4AB".into() }];
     let g = Gfx::new(None, (WIN_W * zoom) as u32, (WIN_H * zoom) as u32, zoom)?;
-    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore }, cfg);
+    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery }, cfg);
     for k in [
         Kind::Image(art.clone(), Arc::new(vec![]), (240, 240)),
         Kind::Colour("#FF2D55".into(), hex(0xFF2D55)),
@@ -171,7 +174,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     {
         use crate::near::{Found, Nearby, Radio, What};
         app.view.tab = Tab::Controls;
-        let f = |name: &str, what, on, known, locked, office| Found { id: name.into(), name: name.into(), what, on, known, locked, office };
+        let f = |name: &str, what, on, known, locked, office| Found { id: name.into(), name: name.into(), what, on, known, locked, office, battery: (on && what == What::Audio).then_some(80) };
         let nets = vec![f("Home", What::Net(3), true, true, true, false), f("Library", What::Net(2), false, true, true, false), f("Neighbours upstairs with a very long network name to cut off", What::Net(2), false, false, true, false), f("Cafe Guest", What::Net(1), false, false, false, false), f("Campus", What::Net(1), false, false, true, true), f("Far away", What::Net(0), false, false, true, false)];
         let devs = vec![f("Headphones", What::Audio, true, true, false, false), f("Mouse", What::Mouse, true, true, false, false), f("Pixel", What::Phone, false, false, false, false), f("Keyboard", What::Keyboard, false, true, false, false), f("Speaker", What::Audio, false, false, false, false)];
         app.view.near = Some(Radio::Wifi);
@@ -274,13 +277,59 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     app.view.settings = true;
     app.cfg.art_backdrop = false;
     shot(&mut app, "13-Settings")?;
+    let scroll = |app: &mut App, y: f32| app.ui.scroll.insert("settings", (y, y));
+    scroll(&mut app, 1010.0);
+    app.cfg.notices = 2;
+    hub.lock().silent = Some(crate::notify::Why::Off);
+    app.cfg.tab_order = vec!["Shelf".into(), "Music".into()];
+    app.cfg.tab_hidden = vec!["Agents".into(), "Launch".into()];
+    shot(&mut app, "13-Settings-tabs")?;
+    scroll(&mut app, 0.0);
+    hub.lock().update = crate::update::State::Ready("9.9.9".into());
+    shot(&mut app, "13-Settings-update")?;
+    scroll(&mut app, 99999.0);
+    shot(&mut app, "13-Settings-end")?;
+    hub.lock().update = Default::default();
+    (app.cfg.tab_order, app.cfg.tab_hidden) = Default::default();
+    app.view.settings = false;
+    app.cfg.welcomed = false;
+    for (i, t) in [(0, 9.0), (1, 9.9), (2, 9.0)] {
+        app.view.welcome = i;
+        app.ui.now = t;
+        shot(&mut app, &format!("19-welcome-{}", i + 1))?;
+    }
+    app.ui.now = 10.0;
+    app.cfg.welcomed = true;
+    app.open = false;
+    {
+        use crate::notify::{tell, Face, Notice};
+        let say = |face, title: &str, text: &str| tell(&hub, Notice { face, title: title.into(), text: text.into(), open: None, at: Instant::now() });
+        for (n, slit) in [("", false), ("-slit", true)] {
+            app.slit = slit;
+            for (k, face, a, b) in [
+                ("message", Face::App(Some(art.clone())), "Maya", "Lunch at one? The place by the station has a table for four, and Tom is coming too"),
+                ("headset", Face::Device(crate::near::What::Audio, Some(80)), "Headphones", "Connected"),
+                ("mouse-low", Face::Device(crate::near::What::Mouse, Some(15)), "A mouse with a very long name from a maker who likes words", "Connected"),
+                ("updated", Face::Own, "Dynamic Notch is up to date", "Now version 9.9.9"),
+            ] {
+                say(face, a, b);
+                app.end_note();
+                app.settle();
+                shot(&mut app, &format!("40-note-{k}{n}"))?;
+            }
+        }
+        app.slit = false;
+        app.end_note();
+        app.settle();
+    }
+    app.open = true;
     app.view.settings = false;
     app.cfg.surface = 3;
     app.cfg.progress = 3;
     app.cfg.shape = 0;
     shot(&mut app, "14-Lavender-island")?;
     // Nothing available at all.
-    app.cfg = Config { sites: vec![], ..Default::default() };
+    app.cfg = Config { sites: vec![], welcomed: true, ..Default::default() };
     *hub.lock() = Shared::default();
     app.view.clips.clear();
     app.view.page = 0;

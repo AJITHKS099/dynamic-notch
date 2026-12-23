@@ -1,6 +1,8 @@
 //! The settings card that floats over the island.
 
 use super::*;
+use crate::notify::Why;
+use crate::update::{Ask, State};
 
 pub const OVERLAY: R = r(52.0, 84.0, 650.0, 500.0);
 const WARM: Col = hex(0x211C15);
@@ -33,6 +35,7 @@ pub fn overlay(cx: &mut Cx) {
     cx.ui.g.clip(view);
     let mut y = view.y + 10.0 - off;
     let old = (cx.c.shape, cx.c.size);
+    news(cx, view, &mut y);
     cx.ui.g.text("APPEARANCE", r(b.x + 20.0, y, 300.0, 24.0), St(14.0, 400, true), DIM, Al::L);
     y += 32.0;
     let c = cx.c.clone();
@@ -61,8 +64,29 @@ pub fn overlay(cx: &mut Cx) {
     if let Some(i) = row(cx, view, &mut y, 4, "Size", "How large the notch and its text are.", &SIZES, c.size) {
         cx.c.size = i;
     }
+    tabs(cx, view, &mut y);
     if let Some(i) = row(cx, view, &mut y, 5, "Clock", "How the time is written.", &["12-hour", "24-hour"], c.clock24 as usize) {
         cx.c.clock24 = i == 1;
+    }
+    let why = cx.s.silent;
+    let about = match why {
+        Some(Why::Blocked) => "Windows does not let this app read notifications yet. You can allow it there.",
+        Some(Why::Off) => "Notifications are off in Windows itself, so none arrive. You can turn them on there.",
+        None => "Slides new messages out of the closed notch. Quiet during Focus. Nothing is kept.",
+    };
+    let opts: &[&str] = if why.is_some() { &["Off", "App name only", "Show the message", "Open Windows Settings"] } else { &["Off", "App name only", "Show the message"] };
+    if let Some(i) = row(cx, view, &mut y, 18, "Messages from other apps", about, opts, c.notices) {
+        if let Some(w) = why.filter(|_| i == 3) {
+            cx.act.push(Action::Open(w.page().into()));
+        } else {
+            cx.c.notices = i;
+            let _ = cx.cmd.notify.send(i);
+            crate::log::count("messages in the notch", i as i64);
+        }
+    }
+    if let Some(i) = row(cx, view, &mut y, 19, "Bluetooth battery", "Shows the battery level for a moment when a device connects.", &["Off", "On"], c.device_note as usize) {
+        cx.c.device_note = i == 1;
+        let _ = cx.cmd.battery.send(i == 1);
     }
     if let Some(i) = row(cx, view, &mut y, 11, "Clipboard history", "Kept on this PC only, encrypted for your Windows account.", &["Forget on restart", "Keep"], c.keep_clips as usize) {
         cx.c.keep_clips = i == 1;
@@ -107,6 +131,24 @@ pub fn overlay(cx: &mut Cx) {
             cx.act.push(Action::ShowLog);
         }
     }
+    let state = cx.s.update.clone();
+    let about = match &state {
+        State::Looking => "Looking\u{2026}",
+        State::Newest => "This is the newest version.",
+        State::Failed(e) => e,
+        _ => "New versions come from this app's page on GitHub. You decide when to install one.",
+    };
+    let opts: &[&str] = if state.news() { &["Look once a day", "Only when I ask"] } else { &["Look once a day", "Only when I ask", "Check now"] };
+    match row(cx, view, &mut y, 17, "Updates", about, opts, !c.auto_update as usize) {
+        Some(2) if state != State::Looking => {
+            let _ = cx.cmd.update.send(Ask::Check);
+        }
+        Some(i) if i < 2 => {
+            cx.c.auto_update = i == 0;
+            let _ = cx.cmd.update.send(Ask::Auto(i == 0));
+        }
+        _ => {}
+    }
     let auto = cx.v.autostart as usize;
     if let Some(i) = row(cx, view, &mut y, 6, "Start with Windows", "Open the notch when you sign in.", &["Off", "On"], auto) {
         cx.v.autostart = i == 1;
@@ -122,6 +164,101 @@ pub fn overlay(cx: &mut Cx) {
     if (cx.c.shape, cx.c.size) != old {
         cx.act.push(Action::Layout);
     }
+}
+
+/// A new version, first in the list for as long as there is one.
+fn news(cx: &mut Cx, view: R, y: &mut f32) {
+    let (about, go) = match cx.s.update.clone() {
+        State::Ready(v) => (format!("Version {v} is ready. The notch closes for a moment; your settings stay."), format!("Update to {v}")),
+        State::Getting(p) => ("Downloading from GitHub.".into(), format!("{:.0}%", p * 100.0)),
+        State::Starting => ("Checked. The new version starts in a moment.".into(), "Installing\u{2026}".into()),
+        State::Broken(e) => (e.to_string(), "Try again".into()),
+        _ => return,
+    };
+    let ready = matches!(cx.s.update, State::Ready(_) | State::Broken(_));
+    if row(cx, view, y, 20, "Update", &about, &[&go], 0).is_some() && ready {
+        crate::log::used("updated");
+        cx.s.update = State::Getting(0.0);
+        let _ = cx.cmd.update.send(Ask::Get);
+    }
+}
+
+/// The tabs as tiles: click one to hide or show it, drag it to another place.
+fn tabs(cx: &mut Cx, view: R, y: &mut f32) {
+    const STEP: f32 = 67.0;
+    let left = view.x + 20.0;
+    let changed = !cx.c.tab_order.is_empty() || !cx.c.tab_hidden.is_empty();
+    let top = *y + 54.0;
+    let list = arranged(cx.c);
+    let key = |t: Tab| format!("{t:?}");
+    if top < view.y + view.h && top + 66.0 > view.y {
+        // The one being carried is drawn last, over the others.
+        let carried = cx.v.carry.filter(|c| c.3).map(|c| c.0);
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by_key(|i| Some(list[*i].0) == carried);
+        for i in order {
+            let (tab, icon, on) = list[i];
+            let n = tab as usize;
+            let home = left + i as f32 * STEP;
+            let mut x = cx.slide(("tabset", n), home);
+            let b = r(x, top, STEP - 6.0, 62.0);
+            let cut = b.y.max(view.y);
+            let h = cx.ui.hit(("tabset", n), r(b.x, cut, b.w, (b.y + b.h).min(view.y + view.h) - cut));
+            let mouse = cx.ui.inp.x;
+            if h.pressed {
+                cx.v.carry = Some((tab, mouse - x, mouse, false));
+            }
+            if let Some((_, grab, from, moved)) = cx.v.carry.filter(|c| c.0 == tab && h.held) {
+                let moved = moved || (mouse - from).abs() > 6.0;
+                cx.v.carry = Some((tab, grab, from, moved));
+                if moved {
+                    x = (mouse - grab).clamp(left - 8.0, left + STEP * (list.len() - 1) as f32 + 8.0);
+                    // From here it glides home when let go.
+                    cx.v.slides.insert(("tabset", n), x);
+                    let to = (((x - left) / STEP).round().max(0.0) as usize).min(list.len() - 1);
+                    if to != i {
+                        let mut l: Vec<String> = list.iter().map(|t| key(t.0)).collect();
+                        let k = l.remove(i);
+                        l.insert(to, k);
+                        cx.c.tab_order = l;
+                    }
+                } else if h.clicked {
+                    let shown = list.iter().filter(|t| t.2).count();
+                    if !on {
+                        cx.c.tab_hidden.retain(|k| *k != key(tab));
+                    } else if shown > 1 {
+                        cx.c.tab_hidden.push(key(tab));
+                    }
+                }
+            }
+            let up = cx.ui.fade(("tabup", n), carried == Some(tab), 18.0);
+            let a = cx.ui.fade(("tabshow", n), on, 18.0);
+            let b = r(x, top - 3.0 * up, b.w, b.h);
+            cx.ui.g.rect(b, 14.0, hex(0x050505));
+            cx.ui.g.rect(b, 14.0, WARM.mix(FG, 0.06 * h.t + 0.1 * up).a(0.25 + 0.75 * a));
+            let c = FAINT.mix(FG, a);
+            cx.ui.g.icon(icon, b.cx(), b.y + 23.0, 22.0, c.a(0.45 + 0.55 * a));
+            cx.ui.g.text(tab.label(), r(b.x - 4.0, b.y + 38.0, b.w + 8.0, 18.0), St(12.5, 500, false), c.a(0.6 + 0.4 * a), Al::C);
+        }
+        if !cx.ui.inp.down {
+            cx.v.carry = None;
+        }
+    }
+    *y += 70.0;
+    // The tiles take the place of the first line of choices.
+    let opts: &[&str] = if changed { &["Back to the usual"] } else { &[] };
+    let at = *y - 70.0;
+    if at < view.y + view.h && at + 46.0 > view.y {
+        cx.ui.g.text("Tabs", r(left, at, 560.0, 24.0), St(17.0, 600, false), FG, Al::L);
+        cx.ui.g.text("Click one to hide or show it. Drag it to move it.", r(left, at + 22.0, 610.0, 22.0), St(15.5, 400, false), DIM, Al::L);
+    }
+    *y += 54.0;
+    if changed && pills(cx, view, y, 21 * 32, opts, 9).is_some() {
+        cx.c.tab_order.clear();
+        cx.c.tab_hidden.clear();
+    }
+    cx.ui.g.rect(r(left, *y + 4.0, 590.0, 1.0), 0.0, FG.a(0.06));
+    *y += 16.0;
 }
 
 /// Which country's festivals to show, with a list to pick from.

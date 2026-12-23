@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.3.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
+**Version 1.4.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -37,13 +37,16 @@ These pictures use sample content.
 2. Run it. No administrator is needed; it installs for the current user.
 3. The file is not signed, so Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
 
-To update, run a newer setup file. To remove it, use Windows Settings > Apps. Add `--silent` to skip the questions.
+To update, use Settings > Updates: a blue dot on the gear means a new version is ready, and one click downloads, checks and installs it. Running a newer setup file works too. To remove it, use Windows Settings > Apps. Add `--silent` to skip the questions.
 
 ## Good to know
 
 - **Reminders** are typed in plain words, such as "call mum at 6 pm", "stretch in 20 min" or "stand-up every weekday at 9:30 am". They are in the Widgets tab: press the round middle button twice.
 - **OBS timer:** in OBS, turn on Tools > WebSocket Server Settings > Enable WebSocket server. The port and password are read from OBS's own settings on the same PC.
 - **PC stats** need no other program: processor, graphics and memory use come from Windows. Temperatures show where the PC shares them. The processor's comes from the mainboard's heat sensor, so it is approximate. If the Argus task manager is installed and open, its more exact values are used.
+- **Tabs:** in Settings, click a tab to hide or show it and drag it to another place.
+- **Messages from other apps** can slide out of the closed notch. This is off until you switch it on in Settings, where you can also choose to show only the app's name. Click one to open its app, right-click to put it away. They stay quiet during Focus, and Windows still shows its own.
+- **Bluetooth battery:** when a headset, mouse or keyboard connects, the notch shows its battery level, if the device tells Windows. The Bluetooth list shows it too.
 - **Quit, or start with Windows:** gear icon, then scroll down.
 - **Memory:** about 15 MB when closed and idle, measured on one PC. It rises while in use.
 
@@ -53,10 +56,13 @@ There is no account and no tracking. These are the only things that leave the PC
 
 - **Lyrics:** the title and artist of what is playing go to [lrclib.net](https://lrclib.net), including videos in a browser. Turn this off on the Music tab or in Settings.
 - **Weather:** the city you type and its coordinates go to [Open-Meteo](https://open-meteo.com). Nothing is sent until you enter one.
+- **Updates:** once a day the app asks GitHub which version is the newest. Nothing about you or your PC is in that request, and nothing is downloaded until you click Update. Settings can switch the daily look off.
 - **Wi-Fi passwords:** what you type goes to Windows, which keeps it with your other networks. The app does not store it.
 - **Phone sharing:** stays on your own network, on a random address that works only while sharing is on. It is plain HTTP, so use it on networks you trust.
 
 **The problem log** takes no personal information, is not sent to third-party companies, and is only used to improve the product. It is kept only if you say yes when the notch asks, the first time you open it. Until then, and after a no, nothing is written. It holds errors and where a crash happened, slow moments, which tabs and features were used, the app and Windows version, and the screen, memory and graphics chip. It never holds names, files, songs, sites, networks, places or messages: the code can only write fixed words and numbers, plus that one line about the PC. It is a plain text file in `%USERPROFILE%\.dynamic-island\log`, at most about 256 KB, and the app never sends it. To share it, use Settings > Problem log > Show the file. Switching it off deletes it.
+
+Messages from other apps are read only if you switch that on. They are shown and then forgotten: never stored, sent or logged.
 
 Clipboard history is kept over a restart in `%USERPROFILE%\.dynamic-island\clipboard`, encrypted for your Windows account. Settings can switch that off. Entries that password managers mark as private are skipped. Settings are in `%USERPROFILE%\.dynamic-island\config.json` (the app's first name).
 

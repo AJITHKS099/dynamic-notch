@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 use windows::core::{s, w, Interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
@@ -270,20 +271,186 @@ pub fn camera_on() -> Option<bool> {
     cameras(true).iter().any(|c| node(c).is_some_and(|n| n.1)).then_some(false)
 }
 
+/// Hears of each new recording, on a thread of the sound service.
+#[windows_core::implement(IAudioSessionNotification)]
+struct Bell(Arc<AtomicBool>);
+impl IAudioSessionNotification_Impl for Bell_Impl {
+    fn OnSessionCreated(&self, _: windows::core::Ref<IAudioSessionControl>) -> windows::core::Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+}
+
+/// One microphone and every recording session on it. Listing the sessions takes milliseconds, asking a known one
+/// whether it runs takes none.
+struct Mic {
+    id: String,
+    from: IAudioSessionManager2,
+    bell: IAudioSessionNotification,
+    new: Arc<AtomicBool>,
+    listed: std::time::Instant,
+    all: Vec<IAudioSessionControl>,
+}
+impl Mic {
+    unsafe fn open(id: String, d: &IMMDevice) -> windows::core::Result<Mic> {
+        let from: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
+        let new = Arc::new(AtomicBool::new(true));
+        let bell: IAudioSessionNotification = Bell(new.clone()).into();
+        from.RegisterSessionNotification(&bell)?;
+        Ok(Mic { id, from, bell, new, listed: std::time::Instant::now(), all: vec![] })
+    }
+    unsafe fn user(&mut self, me: u32) -> windows::core::Result<Option<u32>> {
+        // Now and then without a sign too, to be sure.
+        if self.new.swap(false, Relaxed) || self.listed.elapsed() > Duration::from_secs(20) {
+            let l = self.from.GetSessionEnumerator()?;
+            self.all = (0..l.GetCount()?).filter_map(|i| l.GetSession(i).ok()).collect();
+            self.listed = std::time::Instant::now();
+        }
+        self.all.retain(|s| s.GetState().is_ok_and(|v| v != AudioSessionStateExpired));
+        Ok(self.all.iter().find_map(|s| {
+            if s.GetState().ok()? != AudioSessionStateActive {
+                return None;
+            }
+            let pid = s.cast::<IAudioSessionControl2>().ok()?.GetProcessId().ok()?;
+            (pid != 0 && pid != me).then_some(pid)
+        }))
+    }
+}
+impl Drop for Mic {
+    fn drop(&mut self) {
+        let _ = unsafe { self.from.UnregisterSessionNotification(&self.bell) };
+    }
+}
+
+/// Hears of devices that come, go or change.
+#[windows_core::implement(IMMNotificationClient)]
+struct Plugs(Arc<AtomicBool>);
+impl IMMNotificationClient_Impl for Plugs_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> windows::core::Result<()> {
+        self.0.store(true, Relaxed);
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Mics {
+    en: Option<(IMMDeviceEnumerator, IMMNotificationClient)>,
+    changed: Arc<AtomicBool>,
+    listed: Option<std::time::Instant>,
+    all: Vec<Mic>,
+}
+impl Drop for Mics {
+    fn drop(&mut self) {
+        if let Some((e, c)) = &self.en {
+            let _ = unsafe { e.UnregisterEndpointNotificationCallback(c) };
+        }
+    }
+}
+impl Mics {
+    /// The first process recording from any microphone, other than `me`.
+    fn user(&mut self, me: u32) -> Option<u32> {
+        unsafe {
+            if self.en.is_none() {
+                let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+                let c: IMMNotificationClient = Plugs(self.changed.clone()).into();
+                e.RegisterEndpointNotificationCallback(&c).ok()?;
+                self.en = Some((e, c));
+            }
+            if self.changed.swap(false, Relaxed) || self.listed.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+                self.list()?;
+                self.listed = Some(std::time::Instant::now());
+            }
+            let mut found = None;
+            for m in &mut self.all {
+                match m.user(me) {
+                    Ok(None) => {}
+                    Ok(p) => {
+                        found = p;
+                        break;
+                    }
+                    Err(_) => {
+                        // The sound service restarted.
+                        *self = Mics::default();
+                        break;
+                    }
+                }
+            }
+            found
+        }
+    }
+    unsafe fn list(&mut self) -> Option<()> {
+        let mics = self.en.as_ref()?.0.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).ok()?;
+        let mut now = vec![];
+        for i in 0..mics.GetCount().ok()? {
+            let Ok(d) = mics.Item(i) else { continue };
+            let Ok(p) = d.GetId() else { continue };
+            let id = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as _));
+            match self.all.iter().position(|m| m.id == id) {
+                Some(k) => now.push(self.all.swap_remove(k)),
+                None => now.extend(Mic::open(id, &d).ok()),
+            }
+        }
+        self.all = now;
+        Some(())
+    }
+}
+
+/// Who may use a device changes rarely, and asking takes Windows many milliseconds. When its settings were last
+/// written costs nothing to see, so the question is only put again after a change, and now and then to be sure.
+#[derive(Default)]
+struct Doors {
+    stamp: Vec<u64>,
+    asked: Option<std::time::Instant>,
+    shut: [bool; 2],
+}
+impl Doors {
+    fn look(&mut self) -> [bool; 2] {
+        let mut now = vec![];
+        for d in ["microphone", "webcam"] {
+            for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+                now.push(written(root, &store(d)));
+                now.push(written(root, &format!(r"{}\NonPackaged", store(d))));
+            }
+        }
+        if now != self.stamp || self.asked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            self.shut = [denied("microphone"), denied("webcam")];
+            (self.stamp, self.asked) = (now, Some(std::time::Instant::now()));
+        }
+        self.shut
+    }
+}
+/// When a registry key was last written to; 0 if there is none.
+fn written(root: HKEY, path: &str) -> u64 {
+    unsafe {
+        let (mut k, mut t) = (HKEY::default(), FILETIME::default());
+        if RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut k).is_err() {
+            return 0;
+        }
+        let _ = RegQueryInfoKeyW(k, None, None, None, None, None, None, None, None, None, None, Some(&mut t));
+        let _ = RegCloseKey(k);
+        ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
+    }
+}
+
 /// The first other app recording from any microphone, and since when. `old` keeps the start time of one already known.
-fn recording(old: Option<(String, u64)>) -> Option<(String, u64)> {
-    let pid = unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let mics = en.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).ok()?;
-        (0..mics.GetCount().ok()?).find_map(|i| {
-            let all = mics.Item(i).ok()?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()?.GetSessionEnumerator().ok()?;
-            (0..all.GetCount().ok()?).find_map(|k| {
-                let s: IAudioSessionControl2 = all.GetSession(k).ok()?.cast().ok()?;
-                let pid = s.GetProcessId().ok()?;
-                (s.GetState().ok()? == AudioSessionStateActive && pid != 0 && pid != std::process::id()).then_some(pid)
-            })
-        })?
-    };
+fn recording(mics: &mut Mics, old: Option<(String, u64)>) -> Option<(String, u64)> {
+    let pid = mics.user(std::process::id())?;
     let app = crate::camera::app_of(pid);
     let since = old.filter(|o| o.0 == app).map_or(crate::clipboard::now() as u64 + 11_644_473_600, |o| o.1);
     Some((app, since))
@@ -300,6 +467,7 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
     let power = Power::load();
     let focus = Focus::load();
     let films = crate::camera::watch(&hub);
+    let (mut mics, mut doors) = (Mics::default(), Doors::default());
     loop {
         let mut next = match rx.recv_timeout(Duration::from_secs(2)) {
             Err(RecvTimeoutError::Disconnected) => return,
@@ -337,15 +505,20 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
             }
             next = rx.try_recv().ok();
         }
-        let mut new = System { brightness: None, wifi: is_on(RadioKind::WiFi), bluetooth: is_on(RadioKind::Bluetooth), battery: battery(), power: power.read(), focus: focus.as_ref().and_then(|f| f.read()), call: recording(hub.lock().sys.call.clone()), mic: Access::Allowed, camera: None, camera_app: None };
-        new.mic = access(denied("microphone"), new.call.is_some());
+        let old = hub.lock().sys.call.clone();
+        let shut = doors.look();
+        let mut new = System { brightness: None, wifi: is_on(RadioKind::WiFi), bluetooth: is_on(RadioKind::Bluetooth), battery: battery(), power: power.read(), focus: focus.as_ref().and_then(|f| f.read()), call: recording(&mut mics, old), mic: Access::Allowed, camera: None, camera_app: None };
+        new.mic = access(shut[0], new.call.is_some());
         new.camera_app = if films.is_ok() { crate::camera::user() } else { user_of("webcam").map(|u| u.0) };
-        new.camera = camera_on().map(|on| access(!on || denied("webcam"), new.camera_app.is_some()));
+        new.camera = camera_on().map(|on| access(!on || shut[1], new.camera_app.is_some()));
         let mut s = hub.lock();
         new.brightness = s.sys.brightness;
+        let changed = s.sys != new;
         s.sys = new;
         drop(s);
-        hub.wake();
+        if changed {
+            hub.wake();
+        }
     }
 }
 
@@ -375,12 +548,20 @@ mod tests {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let f = Focus::load().unwrap();
         let was = f.read().unwrap();
-        for on in [!was, was] {
+        println!("before: {was}");
+        let got = [!was, was].map(|on| {
             f.set(on);
-            assert_eq!(f.read(), Some(on));
+            // It can take a moment, above all when Windows changes it too because of a fullscreen app.
+            let ok = (0..40).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                f.read() == Some(on)
+            });
             // Windows stores it a moment later; leaving sooner would lose it.
             std::thread::sleep(Duration::from_secs(1));
-        }
+            (on, ok, f.read())
+        });
+        println!("{got:?}");
+        assert!(got.iter().all(|g| g.1), "{got:?}");
     }
     #[test]
     fn names_are_readable() {
@@ -388,5 +569,67 @@ mod tests {
         assert_eq!(app_name("MSTeams_8wekyb3d8bbwe"), "MSTeams");
         assert_eq!(app_name("Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe"), "WindowsSoundRecorder");
         assert_eq!(app_name("C:#x#discord.exe"), "Discord");
+    }
+
+    /// Opens the default microphone for a moment without reading it, and must see that through what was kept.
+    #[test]
+    #[ignore = "opens the microphone"]
+    fn live_a_recording_is_seen_and_ends() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let mut mics = Mics::default();
+            let before = mics.user(0);
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let Ok(d) = en.GetDefaultAudioEndpoint(eCapture, eConsole) else { return println!("no microphone") };
+            if before.is_some() {
+                return println!("NOT TESTED, something records already");
+            }
+            for _ in 0..2 {
+                let c: IAudioClient = d.Activate(CLSCTX_ALL, None).unwrap();
+                let f = c.GetMixFormat().unwrap();
+                c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, f, None).unwrap();
+                CoTaskMemFree(Some(f as _));
+                c.Start().unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(mics.user(0), Some(std::process::id()));
+                assert_eq!(mics.user(std::process::id()), None, "its own use does not count");
+                c.Stop().unwrap();
+                drop(c);
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(mics.user(0), None);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "timing"]
+    fn live_cost_of_each_look() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let radios: Vec<Radio> = Radio::GetRadiosAsync().and_then(|o| o.join()).map(|v| v.into_iter().collect()).unwrap_or_default();
+        let (power, focus) = (Power::load(), Focus::load());
+        let time = |name: &str, f: &mut dyn FnMut()| {
+            f();
+            let cycles = || unsafe {
+                let mut c = 0;
+                let _ = windows::Win32::System::WindowsProgramming::QueryThreadCycleTime(windows::Win32::System::Threading::GetCurrentThread(), &mut c);
+                c
+            };
+            let (t, c) = (std::time::Instant::now(), cycles());
+            for _ in 0..40 {
+                f();
+            }
+            println!("{name:12} {:6.2} ms  {:6.2} Mcycles", t.elapsed().as_secs_f64() * 25.0, (cycles() - c) as f64 / 4e7);
+        };
+        time("radios", &mut || radios.iter().for_each(|r| drop(r.State())));
+        time("battery", &mut || { let _ = battery(); });
+        time("power", &mut || { let _ = power.read(); });
+        time("focus", &mut || { let _ = focus.as_ref().map(|f| f.read()); });
+        let (mut mics, mut doors) = (Mics::default(), Doors::default());
+        time("recording", &mut || { let _ = recording(&mut mics, None); });
+        time("doors", &mut || { let _ = doors.look(); });
+        time("denied mic", &mut || { let _ = denied("microphone"); });
+        time("denied cam", &mut || { let _ = denied("webcam"); });
+        time("camera on", &mut || { let _ = camera_on(); });
+        time("camera user", &mut || { let _ = crate::camera::user(); });
+        time("webcam reg", &mut || { let _ = user_of("webcam"); });
     }
 }

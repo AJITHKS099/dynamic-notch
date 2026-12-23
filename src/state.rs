@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -50,7 +50,7 @@ pub enum Access {
     InUse,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct System {
     pub brightness: Option<f32>,
     pub wifi: Option<bool>,
@@ -119,6 +119,11 @@ pub struct Shared {
     pub agents: Vec<crate::agents::Agent>,
     pub lyrics: Option<crate::lyrics::Lyrics>,
     pub obs: crate::obs::Obs,
+    pub update: crate::update::State,
+    /// What the closed notch has yet to say.
+    pub notices: std::collections::VecDeque<crate::notify::Notice>,
+    /// Why no messages arrive although they are wanted.
+    pub silent: Option<crate::notify::Why>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -141,6 +146,8 @@ pub enum AudioCmd {
     ToggleMute,
     ToggleMic,
     TestSpeakers,
+    /// Something is about to show: read everything now.
+    Look,
 }
 pub enum SysCmd {
     Focus(bool),
@@ -169,6 +176,11 @@ pub struct Cmds {
     pub ask: Sender<Ask>,
     pub thumb: Sender<PathBuf>,
     pub chore: Sender<crate::watch::Chore>,
+    pub update: Sender<crate::update::Ask>,
+    /// Which messages to show, as in the settings.
+    pub notify: Sender<usize>,
+    /// Whether to say so when a Bluetooth device connects.
+    pub battery: Sender<bool>,
 }
 
 /// Which costly readings are on screen right now.
@@ -186,14 +198,32 @@ pub struct Hub {
     pub hwnd: AtomicIsize,
     pub maximized: AtomicBool,
     pub fullscreen: AtomicBool,
+    /// Counts the changes in `wants`, for workers that sleep until there is one.
+    turns: Mutex<u32>,
+    turn: Condvar,
 }
 
 impl Hub {
     pub fn new() -> Arc<Hub> {
-        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false) })
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
     }
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Tells sleeping workers that something else is wanted now.
+    pub fn turned(&self) {
+        *self.turns.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.turn.notify_all();
+    }
+    /// Sleeps for as long as `idle` holds, without waking the processor.
+    pub fn rest(&self, idle: impl Fn() -> bool) {
+        let g = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.turn.wait_while(g, |_| idle()));
+    }
+    /// Sleeps this long, or until `on` no longer holds.
+    pub fn nap(&self, ms: u64, on: impl Fn() -> bool) {
+        let g = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.turn.wait_timeout_while(g, std::time::Duration::from_millis(ms), |_| on()));
     }
     /// Asks the UI thread to draw again.
     pub fn wake(&self) {

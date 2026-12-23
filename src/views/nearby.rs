@@ -10,7 +10,7 @@ const MORE: f32 = 58.0;
 fn mark(id: &str) -> usize {
     id.bytes().fold(5381usize, |h, b| h.wrapping_mul(33) ^ b as usize)
 }
-fn icon(w: What) -> &'static str {
+pub fn icon(w: What) -> &'static str {
     match w {
         What::Net(0) => icons::WIFI_0,
         What::Net(1) => icons::WIFI_1,
@@ -143,13 +143,14 @@ fn row(cx: &mut Cx, f: &Found, near: &Nearby, radio: Radio, y: f32, big: bool) {
     }
     cx.ui.g.icon(icon(f.what), b.x + 28.0, b.cy(), 24.0, if f.on { BLUE.mix(FG, 0.35) } else { FG });
     let note = near.note.as_ref().filter(|x| x.0 == f.id);
+    let full = f.battery.map(|p| format!("Battery {p}%"));
     let (say, col) = match (busy, note) {
         (true, _) if near.pin.is_some() => ("Pairing\u{2026}", DIM),
         (true, _) if f.on => ("Disconnecting\u{2026}", DIM),
         (true, _) if !wifi && !f.known => ("Pairing\u{2026}", DIM),
         (true, _) => ("Connecting\u{2026}", DIM),
         (_, Some((_, s))) => (s.as_str(), hex(0xFFB340)),
-        _ if f.on => ("Connected", BLUE.mix(FG, 0.35)),
+        _ if f.on => (full.as_deref().unwrap_or("Connected"), BLUE.mix(FG, 0.35)),
         _ if h.t > 0.5 => (if f.office { "Join in Settings" } else if !wifi && !f.known { "Pair" } else { "Connect" }, FG),
         _ if f.known => (if wifi { "Saved" } else { "Paired" }, FAINT),
         _ if wifi && !f.locked => ("No password", FAINT),

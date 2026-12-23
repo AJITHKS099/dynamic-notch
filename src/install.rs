@@ -153,11 +153,12 @@ fn put(me: &Path, dir: &Path, start: bool) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-pub fn install(silent: bool) {
+/// Installs. An update started by the app itself asks nothing and leaves everything else as it was.
+pub fn install(silent: bool, by_app: bool) {
     let (Ok(me), Some(dir)) = (std::env::current_exe(), home()) else { return alert("Windows did not say where programs go.") };
     let update = dir.join(EXE).exists();
-    let mut start = !update || autostart();
-    if !silent {
+    let mut start = (!update && !by_app) || autostart();
+    if !silent && !by_app {
         let head = if update { "Update Dynamic Notch?" } else { "Install Dynamic Notch?" };
         let text = if update {
             format!("This replaces the installed copy with version {}. Your settings stay.", env!("CARGO_PKG_VERSION"))
@@ -173,9 +174,18 @@ pub fn install(silent: bool) {
     stop();
     match put(&me, &dir, start) {
         Ok(exe) => {
-            let _ = std::process::Command::new(&exe).current_dir(&dir).spawn();
+            let mut c = std::process::Command::new(&exe);
+            if by_app {
+                c.arg("--updated");
+            }
+            let _ = c.current_dir(&dir).spawn();
         }
         Err(_) if silent => std::process::exit(1),
+        Err(e) if by_app => {
+            // The old version is still whole, so it goes on.
+            let _ = std::process::Command::new(dir.join(EXE)).current_dir(&dir).spawn();
+            alert(&format!("Dynamic Notch could not be updated.\n\n{e}"));
+        }
         Err(e) => alert(&e),
     }
 }
@@ -226,5 +236,7 @@ mod tests {
         assert_eq!(job(&p(EXE), None), Job::Run, "a folder called setup does not count");
         assert_eq!(job(&p(EXE), Some("--uninstall")), Job::Remove);
         assert_eq!(job(&p(EXE), Some("--snapshot")), Job::Run);
+        assert_eq!(job(&p("Dynamic-Notch-Setup.exe"), Some("--update")), Job::Install);
+        assert_eq!(job(&p(EXE), Some("--updated")), Job::Run);
     }
 }

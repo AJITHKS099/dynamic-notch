@@ -55,6 +55,8 @@ pub struct Found {
     pub locked: bool,
     /// Needs a name and password or a certificate, which Windows' own page asks for.
     pub office: bool,
+    /// In percent, where a connected device tells.
+    pub battery: Option<u8>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -219,6 +221,7 @@ impl Wifi {
                     known: n.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0,
                     locked: n.bSecurityEnabled.as_bool() && !matches!(safe, Some(("OWE", _))),
                     office: safe.is_none(),
+                    battery: None,
                 };
                 // Windows lists a network once for itself and once for each way it was joined before.
                 match out.iter_mut().find(|o| o.id == id) {
@@ -320,25 +323,40 @@ struct Blue {
     seen: Seen,
     watcher: DeviceWatcher,
     done: Arc<AtomicBool>,
+    /// Battery levels by address, and when they were read.
+    full: std::cell::RefCell<(Instant, HashMap<String, u8>)>,
 }
 impl Drop for Blue {
     fn drop(&mut self) {
         let _ = self.watcher.Stop();
     }
 }
-const ADDRESS: &str = "System.Devices.Aep.DeviceAddress";
-const CONNECTED: &str = "System.Devices.Aep.IsConnected";
+pub const ADDRESS: &str = "System.Devices.Aep.DeviceAddress";
+pub const CONNECTED: &str = "System.Devices.Aep.IsConnected";
 const CAN_PAIR: &str = "System.Devices.Aep.CanPair";
-const CATEGORY: &str = "System.Devices.Aep.Category";
+pub const CATEGORY: &str = "System.Devices.Aep.Category";
 const CONTAINER: &str = "System.Devices.Aep.ContainerId";
 
-fn prop(d: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
+pub fn prop(d: &DeviceInformation, name: &str) -> Option<IPropertyValue> {
     d.Properties().ok()?.Lookup(&HSTRING::from(name)).ok()?.cast().ok()
 }
-fn yes(d: &DeviceInformation, name: &str) -> bool {
+pub fn yes(d: &DeviceInformation, name: &str) -> bool {
     prop(d, name).is_some_and(|v| v.GetBoolean().unwrap_or(false))
 }
-fn sort_of(categories: &str) -> What {
+/// Its address as twelve hex digits.
+pub fn address(d: &DeviceInformation) -> Option<String> {
+    let a = prop(d, ADDRESS)?.GetString().ok()?.to_string().replace(':', "").to_lowercase();
+    (a.len() == 12).then_some(a)
+}
+/// What it calls itself, for `sort_of`.
+pub fn category(d: &DeviceInformation) -> String {
+    let mut kinds = windows::core::Array::new();
+    if let Some(v) = prop(d, CATEGORY) {
+        let _ = v.GetStringArray(&mut kinds);
+    }
+    kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(" ")
+}
+pub fn sort_of(categories: &str) -> What {
     let c = categories.to_lowercase();
     let has = |l: &[&str]| l.iter().any(|w| c.contains(w));
     if has(&["audio", "headphone", "headset", "speaker"]) {
@@ -392,7 +410,7 @@ impl Blue {
             Ok(())
         }))?;
         watcher.Start()?;
-        Ok(Blue { seen, watcher, done })
+        Ok(Blue { seen, watcher, done, full: (Instant::now() - Duration::from_secs(3), HashMap::new()).into() })
     }
 
     fn list(&self) -> Vec<Found> {
@@ -403,20 +421,20 @@ impl Blue {
             if name.trim().is_empty() || !(known || yes(d, CAN_PAIR)) {
                 continue;
             }
-            let mut kinds = windows::core::Array::new();
-            if let Some(v) = prop(d, CATEGORY) {
-                let _ = v.GetStringArray(&mut kinds);
-            }
-            let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
-            let f = Found { id: id.clone(), name, what: sort_of(&kinds.join(" ")), on: known && yes(d, CONNECTED), known, locked: false, office: false };
+            let f = Found { id: id.clone(), name, what: sort_of(&category(d)), on: known && yes(d, CONNECTED), known, locked: false, office: false, battery: None };
             // Some devices speak both kinds of Bluetooth from one address.
-            let key = prop(d, ADDRESS).and_then(|v| v.GetString().ok()).map_or(id.clone(), |a| a.to_string());
+            let key = address(d).unwrap_or(id.clone());
             let better = by.get(&key).is_none_or(|o| (f.on, f.known, f.what != What::Other) > (o.on, o.known, o.what != What::Other));
             if better {
                 by.insert(key, f);
             }
         }
-        by.into_values().collect()
+        // Asking for the levels takes a few milliseconds, so not at every look.
+        let mut full = self.full.borrow_mut();
+        if full.0.elapsed() > Duration::from_secs(4) {
+            *full = (Instant::now(), by.iter().filter(|(_, f)| f.on).filter_map(|(a, _)| Some((a.clone(), crate::battery::of(a)?))).collect());
+        }
+        by.into_iter().map(|(a, f)| Found { battery: full.1.get(&a).copied().filter(|_| f.on), ..f }).collect()
     }
     fn find(&self, id: &str) -> Option<(DeviceInformation, Seen)> {
         let d = self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()?;
@@ -427,7 +445,7 @@ impl Blue {
 /// Asks the sound drivers of a Bluetooth device to connect or let go. False when it has none.
 fn audio(device: &DeviceInformation, on: bool) -> bool {
     let home = prop(device, CONTAINER).and_then(|v| v.GetGuid().ok());
-    let address = prop(device, ADDRESS).and_then(|v| v.GetString().ok()).map(|a| a.to_string().replace(':', "").to_lowercase()).unwrap_or_default();
+    let address = address(device).unwrap_or_default();
     let mut any = false;
     unsafe {
         let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return false };
@@ -660,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_nearest_come_first() {
-        let f = |name: &str, n, on, known| Found { id: name.into(), name: name.into(), what: What::Net(n), on, known, locked: true, office: false };
+        let f = |name: &str, n, on, known| Found { id: name.into(), name: name.into(), what: What::Net(n), on, known, locked: true, office: false, battery: None };
         let mut l = vec![f("weak", 0, false, false), f("strong", 3, false, false), f("mine", 1, true, true), f("saved", 0, false, true)];
         order(&mut l);
         assert_eq!(l.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["mine", "saved", "strong", "weak"]);

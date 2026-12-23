@@ -4,6 +4,7 @@ mod agents;
 mod anim;
 mod app;
 mod audio;
+mod battery;
 mod bright;
 mod camera;
 mod clipboard;
@@ -17,6 +18,7 @@ mod media;
 mod net;
 mod near;
 mod night;
+mod notify;
 mod obs;
 #[cfg(debug_assertions)]
 mod perf;
@@ -29,6 +31,7 @@ mod stats;
 mod store;
 mod system;
 mod ui;
+mod update;
 mod views;
 mod watch;
 mod world;
@@ -195,9 +198,10 @@ fn main() -> Result<()> {
         std::process::exit(!ok as i32);
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    let silent = args.iter().any(|a| a == "--silent");
+    let has = |s: &str| args.iter().any(|a| a == s);
+    let silent = has("--silent");
     match install::job(&exe, args.get(1).map(|a| a.as_str())) {
-        install::Job::Install => return Ok(install::install(silent)),
+        install::Job::Install => return Ok(install::install(silent, has("--update"))),
         install::Job::Remove => return Ok(install::remove(silent)),
         install::Job::Run => {}
     }
@@ -231,33 +235,45 @@ fn run() -> Result<()> {
     let (thumb, r5) = channel();
     let (chore, r6) = channel();
     let (clip, r7) = channel();
-    let go = |f: Box<dyn FnOnce(std::sync::Arc<Hub>) + Send>| {
+    let (update, r11) = channel();
+    let (notify, r12) = channel();
+    let (battery, r13) = channel();
+    // The names show up in debuggers and profilers.
+    let go = |name: &str, f: Box<dyn FnOnce(std::sync::Arc<Hub>) + Send>| {
         let h = hub.clone();
-        std::thread::spawn(move || f(h));
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || f(h));
     };
-    go(Box::new(|h| media::run(h, r1)));
-    go(Box::new(|h| audio::run(h, r2)));
+    go("media", Box::new(|h| media::run(h, r1)));
+    go("audio", Box::new(|h| audio::run(h, r2)));
     let b = bright.clone();
-    go(Box::new(move |h| system::run(h, r3, b)));
-    go(Box::new(|h| bright::run(h, r8)));
-    go(Box::new(|_| night::run(r9)));
-    go(Box::new(|h| near::run(h, r10)));
-    go(Box::new(|h| net::run(h, r4)));
-    go(Box::new(|h| shell::thumbs(h, r5)));
-    go(Box::new(stats::run));
-    go(Box::new(watch::windows));
-    go(Box::new(agents::run));
-    go(Box::new(obs::run));
-    go(Box::new(|h| watch::chores(h, r6)));
+    go("system", Box::new(move |h| system::run(h, r3, b)));
+    go("bright", Box::new(|h| bright::run(h, r8)));
+    go("night", Box::new(|_| night::run(r9)));
+    go("near", Box::new(|h| near::run(h, r10)));
+    go("net", Box::new(|h| net::run(h, r4)));
+    go("thumbs", Box::new(|h| shell::thumbs(h, r5)));
+    go("update", Box::new(|h| update::run(h, r11)));
+    go("notify", Box::new(|h| notify::run(h, r12)));
+    go("battery", Box::new(|h| battery::run(h, r13)));
+    let _ = (update.send(update::Ask::Auto(cfg.auto_update)), notify.send(cfg.notices), battery.send(cfg.device_note));
+    if std::env::args().any(|a| a == "--updated") {
+        let n = notify::Notice { face: notify::Face::Own, title: "Dynamic Notch is up to date".into(), text: format!("Now version {}", env!("CARGO_PKG_VERSION")), open: None, at: Instant::now() };
+        notify::tell(&hub, n);
+    }
+    go("stats", Box::new(stats::run));
+    go("windows", Box::new(watch::windows));
+    go("agents", Box::new(agents::run));
+    go("obs", Box::new(obs::run));
+    go("chores", Box::new(|h| watch::chores(h, r6)));
     let kept = cfg.keep_clips;
-    go(Box::new(move |h| watch::clips(h, r7, kept)));
-    go(Box::new(|_| {
+    go("clips", Box::new(move |h| watch::clips(h, r7, kept)));
+    go("zones", Box::new(|_| {
         views::zones();
     }));
     if !cfg.city.is_empty() {
         let _ = ask.send(Ask::City(cfg.city.clone()));
     }
-    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore };
+    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery };
     if cfg.night || cfg.mono {
         let _ = cmd.night.send(night::Look { night: cfg.night, warmth: cfg.warmth, mono: cfg.mono, dim: 0.0, slow: false });
     }
@@ -283,8 +299,11 @@ fn run() -> Result<()> {
     let mut away: Option<Instant> = None;
     let mut dropping = false;
     let mut hold = Instant::now();
+    // A newcomer has yet to learn that it opens, so the first time it does so by itself.
+    let mut greet = (!app.cfg.welcomed).then(Instant::now);
     let mut hidden = false;
     let mut checked = Instant::now();
+    let mut drawn = Instant::now();
     let mut back: Option<HWND> = None;
     let mut typing = false;
     let mut changed: Option<Instant> = None;
@@ -358,7 +377,7 @@ fn run() -> Result<()> {
             dirty |= !(matches!(e, Ev::Move) && app.ui.live.is_some() && !app.ui.inp.down);
             match e {
                 Ev::Move => {
-                    if !app.open && hover.is_none() && inside {
+                    if !app.open && hover.is_none() && inside && !app.noting() {
                         hover = Some(Instant::now());
                     }
                 }
@@ -366,13 +385,22 @@ fn run() -> Result<()> {
                     app.ui.inp.pressed = true;
                     app.ui.inp.down = true;
                     if !app.open {
-                        app.set_open(true);
                         app.ui.inp.pressed = false;
+                        // A message opens its app; anything else opens the notch.
+                        match app.noting().then(|| app.end_note()).flatten() {
+                            Some(s) => {
+                                let _ = app.cmd.chore.send(watch::Chore::Open(s));
+                            }
+                            None => app.visit(),
+                        }
                     }
                 }
                 Ev::Up => {
                     app.ui.inp.released = true;
                     app.ui.inp.down = false;
+                }
+                Ev::Right if app.noting() => {
+                    app.end_note();
                 }
                 Ev::Right => app.ui.inp.right = true,
                 Ev::Wheel(d) => app.ui.inp.wheel += d,
@@ -463,8 +491,16 @@ fn run() -> Result<()> {
                 hover = None;
             } else if t.elapsed() > Duration::from_millis(70) {
                 hover = None;
-                app.set_open(true);
+                app.visit();
                 hold = Instant::now();
+                dirty = true;
+            }
+        }
+        if let Some(t) = greet {
+            if app.cfg.welcomed || (app.open && inside) || t.elapsed() > Duration::from_secs(30) {
+                greet = None;
+            } else if !app.open && !hidden && t.elapsed() > Duration::from_millis(1200) {
+                app.visit();
                 dirty = true;
             }
         }
@@ -474,7 +510,7 @@ fn run() -> Result<()> {
                 n.pin.is_some() || n.busy.as_ref().is_some_and(|b| n.list.iter().any(|f| f.id == *b && !f.known))
             };
             let busy = pairing || dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
-            if inside || busy {
+            if inside || busy || greet.is_some() {
                 away = None;
             } else {
                 let t = *away.get_or_insert_with(Instant::now);
@@ -508,7 +544,10 @@ fn run() -> Result<()> {
             if !hidden {
                 app.schedule();
             }
-            dirty = true;
+            // Nothing on a bare slit changes by the second, so it is drawn again only now and then.
+            if !app.bare() || drawn.elapsed() > Duration::from_secs(5) {
+                dirty = true;
+            }
         }
         if app.open || app.ui.moving {
             used = Some(Instant::now());
@@ -597,7 +636,8 @@ fn run() -> Result<()> {
         #[cfg(debug_assertions)]
         perf.frame(work, moving, app.ui.g.shown());
         dirty = false;
-        HAND.set(app.ui.hand && app.open);
+        drawn = Instant::now();
+        HAND.set((app.ui.hand && app.open) || app.noting());
 
         let a = app.area;
         let rg = ((a.x * z).floor() as i32, (a.y * z).floor() as i32, ((a.x + a.w) * z).ceil() as i32, ((a.y + a.h) * z).ceil() as i32);

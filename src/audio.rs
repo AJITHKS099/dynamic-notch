@@ -162,10 +162,22 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<AudioCmd>) {
         let mut failed = Instant::now() - Duration::from_secs(9);
         loop {
             let busy = lb.is_some() || mic_on.is_some();
-            match rx.recv_timeout(Duration::from_millis(if busy { 28 } else { 200 })) {
+            // Opening the notch asks at once, so while it is closed this can take its time.
+            let wants = &hub.wants;
+            let ms = if busy {
+                28
+            } else if wants.agents.load(Relaxed) || wants.spectrum.load(Relaxed) {
+                200
+            } else if hub.maximized.load(Relaxed) {
+                1000
+            } else {
+                500
+            };
+            match rx.recv_timeout(Duration::from_millis(ms)) {
                 Ok(c) => {
                     let null = std::ptr::null();
                     match c {
+                        AudioCmd::Look => {}
                         AudioCmd::Volume(v) => {
                             if let Some(o) = &out {
                                 let _ = o.vol.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), null);

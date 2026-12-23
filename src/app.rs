@@ -39,6 +39,14 @@ pub struct App {
     resting: bool,
     /// The last outline drawn, and the size it was made for.
     outline: Option<([f32; 6], ID2D1PathGeometry1)>,
+    /// What the closed notch is saying, with its width.
+    note: Option<(crate::notify::Notice, f32)>,
+    /// When it has been said.
+    note_end: f64,
+    /// Another one follows, so the notch keeps its size.
+    note_more: bool,
+    /// How visible it is.
+    note_a: f32,
     /// Area that takes the mouse, in design units.
     pub area: R,
 }
@@ -46,13 +54,56 @@ pub struct App {
 impl App {
     pub fn new(g: Gfx, hub: Arc<Hub>, cmd: Cmds, cfg: Config) -> App {
         let ui = Ui::new(g, views::themes(cfg.surface));
-        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, idle: 1.0, resting: true, outline: None, area: r(0.0, 0.0, 1.0, 1.0) }
+        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
     }
 
     /// Where a shape of this height sits: a floating island tucks closer to the edge as a slit.
     fn box_of(&self, w: f32, h: f32) -> R {
         let y = if self.cfg.shape == 0 { 4.0 + 6.0 * full(h) } else { 0.0 };
         r(WIN_W / 2.0 - w / 2.0, y, w, h)
+    }
+
+    /// Opens for someone who came to look around: never on a tab they have hidden.
+    pub fn visit(&mut self) {
+        if !self.open {
+            self.view.tab = views::landing(&self.cfg, self.view.tab);
+        }
+        self.set_open(true);
+    }
+
+    /// Only an empty slit is on screen: no clock, countdown or progress that could move on.
+    pub fn bare(&self) -> bool {
+        self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.note.is_none()
+    }
+    /// The closed notch is saying something.
+    pub fn noting(&self) -> bool {
+        !self.open && self.note.is_some() && (self.ui.now < self.note_end || self.note_more)
+    }
+    /// Ends it early. Gives what a click on it opens.
+    pub fn end_note(&mut self) -> Option<String> {
+        self.note_end = self.ui.now;
+        self.note.as_ref().and_then(|n| n.0.open.clone())
+    }
+    /// Takes the next thing to say, and keeps the one on show while the mouse rests on it.
+    fn notes(&mut self) {
+        const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+        let hub = self.hub.clone();
+        let mut s = hub.lock();
+        // Waiting behind the open panel or a game, they grow old.
+        s.notices.retain(|n| n.at.elapsed() < LONG);
+        if self.open {
+            self.note = None;
+            self.note_a = 0.0;
+        } else if self.note.is_none() || (self.note_a == 0.0 && self.ui.now >= self.note_end) {
+            self.note = s.notices.pop_front().map(|n| {
+                let w = views::notice::width(&mut self.ui.g, &n);
+                (n, w)
+            });
+            self.note_end = self.ui.now + if s.notices.is_empty() { 4.6 } else { 2.8 };
+        } else if self.ui.now < self.note_end && self.over(self.ui.inp.x, self.ui.inp.y) {
+            self.note_end = self.note_end.max(self.ui.now + 0.7);
+        }
+        self.note_more = !s.notices.is_empty();
     }
 
     pub fn set_open(&mut self, on: bool) {
@@ -83,6 +134,8 @@ impl App {
     fn motion(&mut self) -> bool {
         let (tw, th) = if self.open {
             (W, views::height(self.view.tab, &self.hub.lock(), &self.cfg))
+        } else if let Some((_, w)) = self.note.as_ref().filter(|_| self.noting()) {
+            (*w, views::notice::HEIGHT)
         } else {
             let w = views::idle_width(&self.hub.lock(), &self.cfg, &self.view, self.slit);
             if self.slit { (w * 0.5, SLIT_H) } else { (w, IDLE_H) }
@@ -109,9 +162,11 @@ impl App {
         }
         let to = (self.view.settings && self.open) as i32 as f32;
         self.over = crate::anim::ease(self.over, to, 20.0, dt);
-        let show = (!self.open && !self.slit) as i32 as f32;
+        let said = (self.noting() && self.ui.now < self.note_end) as i32 as f32;
+        self.note_a = crate::anim::ease(self.note_a, said, if said > 0.0 { 13.0 } else { 26.0 }, dt);
+        let show = (!self.open && !self.slit && !self.noting()) as i32 as f32;
         self.idle = crate::anim::ease(self.idle, show, if show > 0.0 { 16.0 } else { 30.0 }, dt);
-        m | (self.over != to) | (self.idle != show)
+        m | (self.over != to) | (self.idle != show) | (self.note_a != said)
     }
 
     /// Looks up words once per song, and only while they could be seen.
@@ -227,11 +282,15 @@ impl App {
             }
         }
         self.undim();
+        self.notes();
         let gliding = self.motion();
         self.ui.moving |= gliding;
         self.ui.g.glide = gliding;
         self.view.gliding = gliding;
         self.view.wake = None;
+        if self.noting() {
+            self.view.wake_in((self.note_end - self.ui.now) as f32 + 0.01);
+        }
         self.ask_words();
         self.ask_festival();
         let b = self.box_of(self.w.x.max(40.0), self.h.x.max(4.0));
@@ -327,6 +386,21 @@ impl App {
                 cx.ui.g.unlayer();
             }
         }
+        let note_a = self.note_a * smooth(0.35, 0.95, b.h / views::notice::HEIGHT);
+        if let Some((n, w)) = self.note.as_ref().filter(|_| note_a > 0.0 && !self.open) {
+            let mask = gliding || note_a < 1.0;
+            if mask {
+                cx.ui.g.layer(Some(&geo), b, note_a);
+            }
+            // It keeps its own size and place while the notch grows around it.
+            let (x, y) = (WIN_W / 2.0 - w / 2.0, b.y + (b.h - views::notice::HEIGHT).min(0.0) * 0.5);
+            cx.ui.enter(x, y);
+            views::notice::draw(&mut cx, n, *w);
+            cx.ui.leave(x, y);
+            if mask {
+                cx.ui.g.unlayer();
+            }
+        }
         // A hairline of progress along the closed island while files move.
         if let Some(q) = cx.v.sending.filter(|_| p == 0.0) {
             let side = 12.0 + 24.0 * f;
@@ -395,10 +469,18 @@ impl App {
         }
         let w = &hub.wants;
         let playing = hub.lock().media.as_ref().is_some_and(|m| m.playing);
-        w.mic_level.store(self.open && self.view.tab == Tab::Calls, Relaxed);
-        w.agents.store(self.open, Relaxed);
-        w.stats.store(self.open && self.view.tab == Tab::Widgets && self.view.page == 1, Relaxed);
-        w.spectrum.store(!self.open && !self.slit && playing && self.cfg.visualizer < 3, Relaxed);
+        let turned = [
+            (&w.mic_level, self.open && self.view.tab == Tab::Calls),
+            (&w.agents, self.open),
+            (&w.stats, self.open && self.view.tab == Tab::Widgets && self.view.page == 1),
+            (&w.spectrum, !self.open && !self.slit && playing && self.cfg.visualizer < 3),
+        ]
+        .into_iter()
+        .fold(false, |t, (a, on)| (a.swap(on, Relaxed) != on) | t);
+        if turned {
+            hub.turned();
+            let _ = self.cmd.audio.send(AudioCmd::Look);
+        }
         act
     }
 

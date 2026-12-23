@@ -7,8 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -31,40 +30,49 @@ fn fullscreen() -> bool {
     unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&s))
 }
 
-/// Is the window seen behind the notch maximized or snapped to part of the screen? One buried under other windows does not count.
-fn maximized() -> bool {
-    struct Look {
-        at: POINT,
-        found: bool,
-    }
-    // Called for each window, front to back.
-    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
-        let look = &mut *(out.0 as *mut Look);
-        let style = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
-        let overlay = style.0 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 != 0;
-        let mut r = RECT::default();
-        if overlay || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
-            return true.into();
+/// The window seen behind the notch. One buried under other windows does not count. None when there is only the
+/// desktop, and an error when windows came and went during the look.
+fn behind() -> Result<Option<HWND>, ()> {
+    let at = POINT { x: unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2, y: 6 };
+    // Front to back. Going from one to the next is much cheaper than having Windows list them all.
+    let mut next = unsafe { GetTopWindow(None) };
+    for _ in 0..3000 {
+        let h = match next {
+            Ok(h) => h,
+            // The end of the list is an error that says nothing went wrong.
+            Err(e) => return if e.code().is_ok() { Ok(None) } else { Err(()) },
+        };
+        if covers(h, at) {
+            return Ok(Some(h));
         }
-        if look.at.x < r.left || look.at.x >= r.right || look.at.y < r.top || look.at.y >= r.bottom {
-            return true.into();
+        next = unsafe { GetWindow(h, GW_HWNDNEXT) };
+    }
+    Err(())
+}
+/// Is this a real window over that point? The cheapest questions come first.
+fn covers(h: HWND, at: POINT) -> bool {
+    unsafe {
+        let mut r = RECT::default();
+        if !IsWindowVisible(h).as_bool() || GetWindowRect(h, &mut r).is_err() || at.x < r.left || at.x >= r.right || at.y < r.top || at.y >= r.bottom || IsIconic(h).as_bool() {
+            return false;
+        }
+        let style = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
+        if style.0 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 != 0 {
+            return false;
         }
         // Windows on other virtual desktops and suspended store apps are "cloaked".
         let mut cloak = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloak as *mut _ as _, 4);
-        if cloak != 0 {
-            return true.into();
-        }
+        cloak == 0
+    }
+}
+/// Is that window maximized or snapped to part of the screen?
+fn maximized(was: bool) -> bool {
+    match behind() {
         // "Arranged" is Windows' word for snapped: halves, thirds and quarters of the screen.
-        look.found = IsZoomed(h).as_bool() || arranged(h);
-        false.into()
+        Ok(h) => h.is_some_and(|h| unsafe { IsZoomed(h) }.as_bool() || arranged(h)),
+        Err(()) => was,
     }
-    let mut look = Look { at: POINT { x: unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2, y: 6 }, found: false };
-    unsafe {
-        // Stopping early is reported as an error; the answer is in `found`.
-        let _ = EnumWindows(Some(each), LPARAM(&mut look as *mut Look as isize));
-    }
-    look.found
 }
 
 pub fn windows(hub: Arc<Hub>) {
@@ -72,7 +80,7 @@ pub fn windows(hub: Arc<Hub>) {
     let mut slow = Instant::now() - Duration::from_secs(9);
     loop {
         let mut wake = false;
-        let m = maximized();
+        let m = maximized(hub.maximized.load(Relaxed));
         wake |= hub.maximized.swap(m, Relaxed) != m;
         if slow.elapsed() > Duration::from_millis(700) {
             slow = Instant::now();
@@ -142,3 +150,38 @@ fn arranged(h: HWND) -> bool {
     f.is_some_and(|f| unsafe { f(h) } != 0)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::LPARAM;
+
+    /// The same window as a full list from Windows gives, for whatever is on screen now.
+    #[test]
+    #[ignore = "looks at the open windows"]
+    fn live_the_quick_walk_agrees_with_the_full_list() {
+        unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+            let o = &mut *(out.0 as *mut (POINT, Option<HWND>, u32));
+            o.2 += 1;
+            if covers(h, o.0) {
+                o.1 = Some(h);
+            }
+            o.1.is_none().into()
+        }
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let (mut quick, mut full, mut n) = (Duration::ZERO, Duration::ZERO, 0);
+        for _ in 0..200 {
+            let t = Instant::now();
+            let a = behind();
+            quick += t.elapsed();
+            let mut o = (POINT { x: unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2, y: 6 }, None, 0);
+            let t = Instant::now();
+            let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut o as *mut _ as isize)) };
+            full += t.elapsed();
+            n = o.2;
+            assert_eq!(a, Ok(o.1));
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        println!("found after {n} windows: {:?} instead of {:?}", quick / 200, full / 200);
+    }
+}

@@ -61,7 +61,23 @@ pub struct Config {
     pub log: Option<bool>,
     /// May that log be sent to the developer? None until answered.
     pub send: Option<bool>,
+    /// Look for a new version once a day.
+    pub auto_update: bool,
+    /// Messages from other apps in the notch: 0 off, 1 only which app, 2 the message too.
+    pub notices: usize,
+    /// Say so when a Bluetooth device connects, with its battery.
+    pub device_note: bool,
+    /// Tabs in the person's own order; any not named follow in the usual one.
+    pub tab_order: Vec<String>,
+    pub tab_hidden: Vec<String>,
+    /// The welcome cards are done with. Settings from before they existed count as yes.
+    #[serde(default = "yes")]
+    pub welcomed: bool,
     pub reminders: Vec<crate::remind::Reminder>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -95,6 +111,12 @@ impl Default for Config {
             dim_by: 1,
             log: None,
             send: None,
+            auto_update: true,
+            notices: 0,
+            device_note: true,
+            tab_order: vec![],
+            tab_hidden: vec![],
+            welcomed: false,
             reminders: vec![],
         }
     }
@@ -163,5 +185,7 @@ mod tests {
     fn missing_fields_use_defaults() {
         let c: Config = serde_json::from_str(r#"{"city":"Oslo"}"#).unwrap();
         assert_eq!((c.city.as_str(), c.shape, c.sites.len()), ("Oslo", 1, 3));
+        assert!(c.welcomed && !Config::default().welcomed, "only newcomers are welcomed");
+        assert!(c.auto_update && c.notices == 0 && c.tab_hidden.is_empty());
     }
 }

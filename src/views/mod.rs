@@ -7,6 +7,7 @@ mod idle;
 mod lyrics;
 mod media;
 mod nearby;
+pub mod notice;
 mod panels;
 mod reminders;
 mod festive;
@@ -14,6 +15,7 @@ mod season;
 mod settings;
 mod shelf;
 mod sky;
+mod welcome;
 pub mod widgets;
 
 pub use idle::{idle, idle_width};
@@ -75,6 +77,15 @@ impl Tab {
             Tab::Calls => "opened Calls",
         }
     }
+    /// What the settings call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Agents => "Agents",
+            Tab::Controls => "Controls",
+            Tab::Launch => "Launch",
+            t => t.name().trim_start_matches("opened "),
+        }
+    }
     pub fn height(self) -> f32 {
         match self {
             Tab::Music => 279.0,
@@ -88,6 +99,28 @@ impl Tab {
             Tab::Calls => 327.0,
         }
     }
+}
+
+/// Every tab in the person's order, and whether it is shown. At least one always is.
+pub fn arranged(c: &Config) -> Vec<(Tab, &'static str, bool)> {
+    let key = |t: Tab| format!("{t:?}");
+    let mut l: Vec<_> = TABS.iter().enumerate().map(|(i, (t, icon))| {
+        let k = key(*t);
+        let at = c.tab_order.iter().position(|o| *o == k).unwrap_or(100 + i);
+        (at, (*t, *icon, !c.tab_hidden.contains(&k)))
+    }).collect();
+    l.sort_by_key(|e| e.0);
+    let mut l: Vec<_> = l.into_iter().map(|e| e.1).collect();
+    if l.iter().all(|t| !t.2) {
+        l[0].2 = true;
+    }
+    l
+}
+/// The tab to open with, when `now` is hidden.
+pub fn landing(c: &Config, now: Tab) -> Tab {
+    let l = arranged(c);
+    let shown = |t: &&(Tab, &str, bool)| t.2;
+    l.iter().filter(shown).find(|t| t.0 == now).or(l.iter().find(shown)).map_or(now, |t| t.0)
 }
 
 pub enum Action {
@@ -176,10 +209,16 @@ pub struct View {
     pub gap: Option<(R, [i32; 4])>,
     /// Finished agents the user cleared: (session, when it finished).
     pub cleared: Vec<(String, u64)>,
+    /// Which welcome card is showing.
+    pub welcome: usize,
+    /// Things on their way to a place, such as tabs being rearranged.
+    pub slides: std::collections::HashMap<Id, f32>,
+    /// The tab picked up in the settings: where it was grabbed, where the mouse was, and whether it moved.
+    pub carry: Option<(Tab, f32, f32, bool)>,
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![] }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
     }
 }
 
@@ -193,6 +232,9 @@ impl View {
 
 /// Panel height, with room for the words when the song has them.
 pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
+    if welcome::open(c) {
+        return welcome::HEIGHT;
+    }
     if consent::open(c) {
         return consent::HEIGHT;
     }
@@ -223,6 +265,13 @@ impl Cx<'_> {
         let _ = self.cmd.thumb.send(p.clone());
         None
     }
+    /// Where something is now that belongs at `to`: it glides there.
+    pub fn slide(&mut self, id: Id, to: f32) -> f32 {
+        let e = self.v.slides.entry(id).or_insert(to);
+        *e = crate::anim::ease(*e, to, 20.0, self.ui.dt);
+        self.ui.moving |= *e != to;
+        *e
+    }
     /// A value being dragged shows at once, before Windows confirms it.
     pub fn dragged(&mut self, id: Id, now: Option<f32>, actual: f32) -> f32 {
         if let Some(v) = now {
@@ -250,9 +299,16 @@ pub const M20: St = St(20.0, 400, true);
 /// The row of tab icons.
 pub fn header(cx: &mut Cx) {
     let (step, y) = (41.2, 23.0);
-    let x0 = W / 2.0 - (step * (TABS.len() as f32 + 0.75)) / 2.0;
-    for (i, (tab, icon)) in TABS.iter().enumerate() {
-        let x = x0 + i as f32 * step;
+    if cx.v.settings {
+        // One just hidden there gives way to the first that is left.
+        cx.v.tab = landing(cx.c, cx.v.tab);
+    }
+    // A reminder or a dropped file can bring up a tab that is hidden otherwise.
+    let tabs: Vec<_> = arranged(cx.c).into_iter().filter(|t| t.2 || t.0 == cx.v.tab).collect();
+    let x0 = W / 2.0 - (step * (tabs.len() as f32 + 0.75)) / 2.0;
+    for (n, (tab, icon, _)) in tabs.iter().enumerate() {
+        let i = *tab as usize;
+        let x = cx.slide(("head", i), x0 + n as f32 * step);
         let h = cx.ui.hit(("tab", i), r(x - step / 2.0, 0.0, step, 48.0));
         let on = cx.ui.fade(("tabon", i), cx.v.tab == *tab, 20.0);
         cx.ui.g.icon(icon, x, y, 24.0, FAINT.mix(FG, on.max(h.t * 0.7)));
@@ -269,18 +325,26 @@ pub fn header(cx: &mut Cx) {
             cx.v.settings = false;
         }
     }
-    let x = x0 + TABS.len() as f32 * step;
+    let x = cx.slide(("head", 99), x0 + tabs.len() as f32 * step);
     cx.ui.g.rect(r(x - 6.0, 14.0, 1.5, 18.0), 0.5, FG.a(0.2));
     let x = x + step * 0.75;
     let h = cx.ui.hit(("tab", 99), r(x - step / 2.0, 0.0, step, 48.0));
     let on = cx.v.settings as i32 as f32;
     cx.ui.g.icon(icons::GEAR, x, y, 24.0, FAINT.mix(FG, on.max(h.t * 0.7)));
+    // A new version can be had.
+    if cx.s.update.news() {
+        cx.ui.g.circle(x + 11.0, y - 9.0, 6.5, cx.ui.th.bg);
+        cx.ui.g.circle(x + 11.0, y - 9.0, 4.0, BLUE);
+    }
     if h.clicked {
         cx.v.settings = !cx.v.settings;
     }
 }
 
 pub fn body(cx: &mut Cx, tab: Tab) {
+    if welcome::open(cx.c) {
+        return welcome::draw(cx);
+    }
     if consent::open(cx.c) {
         return consent::draw(cx);
     }
@@ -324,3 +388,24 @@ pub const SHAPES: [&str; 2] = ["Island", "Notch"];
 pub const PROGRESS: [&str; 6] = ["Wave", "Pixels", "Comet", "Song shape", "Simple", "Hearts"];
 pub const VISUALS: [&str; 4] = ["Pixels", "Bars", "Wave", "Off"];
 pub const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_follow_the_persons_choice() {
+        let mut c = Config::default();
+        let plain: Vec<Tab> = arranged(&c).iter().map(|t| t.0).collect();
+        assert_eq!(plain, TABS.map(|t| t.0), "nothing changes until asked");
+        assert!(arranged(&c).iter().all(|t| t.2));
+        c.tab_order = vec!["Shelf".into(), "Gone".into(), "Music".into()];
+        c.tab_hidden = vec!["Web".into()];
+        let l = arranged(&c);
+        assert_eq!((l.len(), l[0].0, l[1].0, l[2].0), (9, Tab::Shelf, Tab::Music, Tab::Web), "unknown names are ignored, the rest follow");
+        assert_eq!((landing(&c, Tab::Web), landing(&c, Tab::Calls)), (Tab::Shelf, Tab::Calls));
+        c.tab_hidden = TABS.iter().map(|t| format!("{:?}", t.0)).collect();
+        assert_eq!(arranged(&c).iter().filter(|t| t.2).count(), 1, "never none at all");
+        assert_eq!(landing(&c, Tab::Web), Tab::Shelf);
+    }
+}

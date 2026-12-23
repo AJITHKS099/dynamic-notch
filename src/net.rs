@@ -23,13 +23,17 @@ fn html(s: &str) -> String {
 
 /// HTTPS GET through WinHTTP, with its normal certificate checks.
 pub fn download(host: &str, path: &str) -> windows::core::Result<Vec<u8>> {
-    ask(host, 443, path, None).map(|r| r.1)
+    ask(host, 443, path, None, 1_000_000, &mut |_| {}).map(|r| r.1)
+}
+/// The same for something larger: the status and at most about `cap` bytes, telling how many have arrived.
+pub fn fetch_file(host: &str, port: u16, path: &str, cap: usize, tell: &mut dyn FnMut(usize)) -> windows::core::Result<(u32, Vec<u8>)> {
+    ask(host, port, path, None, cap, tell)
 }
 /// Sends the text and gives the answer's status. Encrypted, except to this PC itself in tests.
 pub fn upload(host: &str, port: u16, path: &str, text: &str) -> windows::core::Result<u32> {
-    ask(host, port, path, Some(text.as_bytes())).map(|r| r.0)
+    ask(host, port, path, Some(text.as_bytes()), 1_000_000, &mut |_| {}).map(|r| r.0)
 }
-fn ask(host: &str, port: u16, path: &str, body: Option<&[u8]>) -> windows::core::Result<(u32, Vec<u8>)> {
+fn ask(host: &str, port: u16, path: &str, body: Option<&[u8]>, cap: usize, tell: &mut dyn FnMut(usize)) -> windows::core::Result<(u32, Vec<u8>)> {
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -54,10 +58,11 @@ fn ask(host: &str, port: u16, path: &str, body: Option<&[u8]>) -> windows::core:
         loop {
             let mut n = 0;
             WinHttpReadData(req.0, buf.as_mut_ptr() as _, buf.len() as u32, &mut n)?;
-            if n == 0 || out.len() > 1_000_000 {
+            if n == 0 || out.len() > cap {
                 return Ok((status, out));
             }
             out.extend(&buf[..n as usize]);
+            tell(out.len());
         }
     }
 }

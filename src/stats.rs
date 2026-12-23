@@ -93,7 +93,10 @@ pub fn run(hub: Arc<Hub>) {
         if !hub.wants.stats.load(Relaxed) {
             argus = None;
             own = None;
-            std::thread::sleep(Duration::from_millis(300));
+            hub.rest(|| !hub.wants.stats.load(Relaxed));
+            // The first value then covers only a moment, not the whole time asleep.
+            last = times();
+            std::thread::sleep(Duration::from_millis(150));
             continue;
         }
         if argus.is_none() {
@@ -118,7 +121,7 @@ pub fn run(hub: Arc<Hub>) {
         last = now;
         hub.lock().stats = st;
         hub.wake();
-        std::thread::sleep(Duration::from_millis(1500));
+        hub.nap(1500, || hub.wants.stats.load(Relaxed));
     }
 }
 

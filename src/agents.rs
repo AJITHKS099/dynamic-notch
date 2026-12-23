@@ -9,7 +9,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -323,26 +323,19 @@ pub fn run(hub: Arc<Hub>) {
     #[cfg(debug_assertions)]
     let home = std::env::var_os("ISLAND_AGENTS").map_or(home, PathBuf::from);
     let mut r = Reader::default();
-    let mut wait = 0;
     loop {
-        std::thread::sleep(Duration::from_millis(100));
         // Only while the island is open.
-        if !hub.wants.agents.load(Relaxed) {
-            wait = 0;
-            continue;
-        }
-        if wait > 0 {
-            wait -= 1;
-            continue;
-        }
-        wait = 9;
+        hub.rest(|| !hub.wants.agents.load(Relaxed));
         let v = r.all(&home, now_ms());
         let mut s = hub.lock();
         if s.agents != v {
             s.agents = v;
             drop(s);
             hub.wake();
+        } else {
+            drop(s);
         }
+        hub.nap(1000, || hub.wants.agents.load(Relaxed));
     }
 }
 
