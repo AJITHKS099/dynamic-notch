@@ -1,6 +1,7 @@
 [package]
 name = "dynamic-notch"
 description = "A Dynamic Island style notch for Windows, written in Rust with Direct2D"
+license = "MIT"
 publish = false
 version = "1.2.0"
 build = "build.rs"

@@ -98,4 +98,8 @@ cargo test              # tests
 
 ## Credits
 
-Icons follow [Lucide](https://lucide.dev) (ISC licence). Lyrics by LRCLIB, weather by Open-Meteo.
+Icons follow [Lucide](https://lucide.dev) ([its licence](THIRD-PARTY.txt)). Lyrics by LRCLIB, weather by Open-Meteo.
+
+## Licence
+
+[MIT](LICENSE). You may use, change and share the code, as long as the copyright and licence text stay with it.
