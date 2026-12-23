@@ -1,0 +1,203 @@
+//! `--snapshot <dir>`: draws every tab with sample content to BMP files, without opening a window.
+//! Used to compare the look with the reference recording.
+
+use crate::app::*;
+use crate::clipboard::{add, Kind};
+use crate::gfx::*;
+use crate::state::*;
+use crate::store::{Config, Snippet, Todo};
+use crate::views::{Tab, TABS};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn sunset() -> Arc<Img> {
+    let n = 240i32;
+    let mut px = vec![];
+    for y in 0..n {
+        for x in 0..n {
+            let t = y as f32 / n as f32;
+            let mut c = if t < 0.55 { hex(0xF2603C).mix(hex(0xE8156B), t / 0.55) } else { hex(0xC0106E).mix(hex(0x2A0A4A), (t - 0.55) / 0.45) };
+            if (x - 120).pow(2) + (y - 128).pow(2) < 54 * 54 && y < 128 {
+                c = hex(0xFFCF62);
+            }
+            if y > 132 && y % 14 < 5 {
+                c = c.mix(hex(0x1B0838), 0.75);
+            }
+            px.extend([c.2, c.1, c.0, 1.0].map(|v| (v * 255.0) as u8));
+        }
+    }
+    Img::new(n as u32, n as u32, px)
+}
+
+fn save(p: &Path, w: u32, h: u32, px: &[u8]) {
+    let mut o = b"BM".to_vec();
+    let size = px.len() as u32;
+    for v in [54 + size, 0, 54, 40, w, (-(h as i32)) as u32, 1 | 32 << 16, 0, size, 0, 0, 0, 0] {
+        o.extend(v.to_le_bytes());
+    }
+    // Flatten onto a sky-like grey, as in the recording.
+    for p in px.chunks_exact(4) {
+        let k = 255 - p[3] as u32;
+        o.extend([p[0] as u32 + 0xB4 * k / 255, p[1] as u32 + 0xAC * k / 255, p[2] as u32 + 0xA4 * k / 255, 255].map(|v| v.min(255) as u8));
+    }
+    let _ = std::fs::write(p, o);
+}
+
+pub fn run(dir: &Path) -> windows::core::Result<()> {
+    std::fs::create_dir_all(dir).ok();
+    let art = sunset();
+    let hub = Hub::new();
+    {
+        let mut s = hub.lock();
+        s.media = Some(Media { title: "Neon Harbor".into(), artist: "Kavi Rao".into(), playing: true, pos: 98.0, at: Instant::now(), len: 213.0, soft: Some(art.shrink(10, 5)), accent: art.accent(), art: Some(art.clone()) });
+        s.audio = Audio { volume: 0.7, has_mic: true, out_name: "Speakers".into(), mic_name: "Microphone".into(), out_level: 0.12, mic_level: 0.14, bands: [0.9, 0.7, 0.45, 0.3, 0.1], ..Default::default() };
+        s.sys = System { brightness: Some(1.0), wifi: Some(true), bluetooth: Some(true), battery: Some((100, true)), power: Some(2), call: None };
+        s.stats = Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true };
+        s.weather = Some(Ok(Weather { temp: 20.0, hi: 20.0, lo: 15.0, code: 0, day: true, place: "London".into() }));
+    }
+    let (media, _a) = channel();
+    let (audio, _b) = channel();
+    let (sys, _c) = channel();
+    let (ask, _d) = channel();
+    let (thumb, _e) = channel();
+    let (chore, _f) = channel();
+    let files: Vec<PathBuf> = ["Sunset over sea.png", "Launch teaser.mp4", "Night drive.mp3", "Invoice-October.pdf", "Brand kit.zip", "Notes.docx"].iter().map(|n| dir.join("files").join(n)).collect();
+    std::fs::create_dir_all(dir.join("files")).ok();
+    for f in &files {
+        std::fs::write(f, "x").ok();
+    }
+    hub.lock().thumbs.insert(files[0].clone(), Some(art.clone()));
+    {
+        use crate::agents::{now_ms, Agent, Kind as Maker, Mood};
+        let mk = |id: &str, kind, mood, title: &str, project: &str, icon, detail: &str, secs: u64| Agent { id: id.into(), kind, mood, title: title.into(), project: project.into(), detail: (icon, detail.into()), since: now_ms() - secs * 1000, pid: None };
+        hub.lock().agents = vec![
+            mk("a", Maker::Codex, Mood::Needs, "Fix tax rounding at checkout", "storefront", crate::icons::BELL, "Allow Bash?", 65),
+            mk("b", Maker::Claude, Mood::Works, "Redesign the agents tab, and make a title long enough to run out of room", "a-project-with-quite-a-long-name", crate::icons::PENCIL, "Editing a file with a long enough name to run out of room.rs", 250),
+            mk("c", Maker::Claude, Mood::Done, "Rate limits for the public API", "api", crate::icons::CHECK, "", 20),
+            mk("d", Maker::Claude, Mood::Done, "Older", "api", crate::icons::CHECK, "", 9000),
+        ];
+    }
+    let mut cfg = Config { city: "London".into(), shelf: files.clone(), ..Default::default() };
+    cfg.todos = ["Send the invoice", "Book the dentist"].map(|t| Todo { text: t.into(), done: false }).into();
+    cfg.snippets = vec![Snippet { name: "Home address".into(), text: "12 Long Street\nLeeds LS1 4AB".into() }];
+    let scale = 1.0;
+    let g = Gfx::new(None, WIN_W as u32, WIN_H as u32, scale)?;
+    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, ask, thumb, chore }, cfg);
+    for k in [
+        Kind::Image(art.clone(), Arc::new(vec![]), (240, 240)),
+        Kind::Colour("#FF2D55".into(), hex(0xFF2D55)),
+        Kind::Text("The build is green: 142 tests, 38 s. Ship it after lunch, and tell the team the new notes are up.".into()),
+        Kind::Files(vec![files[3].clone()]),
+        Kind::Files(files[..3].to_vec()),
+    ] {
+        add(&mut app.view.clips, k);
+    }
+    app.ui.now = 10.0;
+    app.ui.inp.x = -999.0;
+    let shot = |app: &mut App, name: &str| -> windows::core::Result<()> {
+        app.settle();
+        for i in 0..14 {
+            app.ui.dt = 0.1;
+            app.ui.g.begin(Frame::Whole)?;
+            app.draw();
+            if i < 13 {
+                app.ui.g.end(false);
+            }
+        }
+        let (w, h, px) = app.ui.g.end_and_read()?;
+        save(&dir.join(format!("{name}.bmp")), w, h, &px);
+        // Redrawing only the moving part must give the same picture.
+        if let Some(p) = app.ui.live {
+            app.ui.dt = 0.0;
+            app.ui.g.begin(Frame::Part(p))?;
+            app.draw();
+            let (_, _, again) = app.ui.g.end_and_read()?;
+            let off = px.chunks(4).zip(again.chunks(4)).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2)).count();
+            println!("{name}: redrew {p:?}, {off} pixels differ");
+        }
+        Ok(())
+    };
+    shot(&mut app, "00-idle")?;
+    // The clock with each festive scene, at a few moments.
+    let media = hub.lock().media.take();
+    hub.lock().sys.call = None;
+    hub.lock().audio.mic_muted = true;
+    for (i, n) in crate::views::SCENE_NAMES.iter().enumerate() {
+        app.cfg.decor = i + 2;
+        for k in 0..4 {
+            app.ui.now = 11.0 + k as f64 * 0.83;
+            shot(&mut app, &format!("season-{n}-{k}"))?;
+        }
+    }
+    app.ui.now = 10.0;
+    app.cfg.decor = 0;
+    hub.lock().media = media;
+    hub.lock().audio.mic_muted = false;
+    app.slit = true;
+    shot(&mut app, "00-slit")?;
+    app.slit = false;
+    app.open = true;
+    for (i, (t, _)) in TABS.iter().enumerate() {
+        app.view.tab = *t;
+        shot(&mut app, &format!("{:02}-{t:?}", i + 1))?;
+    }
+    app.view.tab = Tab::Widgets;
+    app.view.page = 1;
+    shot(&mut app, "10-Stats")?;
+    use crate::remind::{now, Reminder, Repeat};
+    let mk = |t: &str, d: i64, repeat| Reminder { text: t.into(), at: now() + d, due: now() + d, repeat };
+    app.view.page = 2;
+    shot(&mut app, "15-No-reminders")?;
+    app.cfg.reminders = vec![mk("Call mum", 3000, Repeat::Never), mk("Stand-up with a rather long name to fit", 60_000, Repeat::Weekdays), mk("Water the plants", 90_000, Repeat::Daily), mk("Bins", 400_000, Repeat::Weekly), mk("Renew passport", 4_000_000, Repeat::Never)];
+    shot(&mut app, "15-Reminders")?;
+    app.cfg.reminders.insert(0, mk("Take the bread out of the oven before it burns", -30, Repeat::Never));
+    shot(&mut app, "15-Ringing")?;
+    app.open = false;
+    shot(&mut app, "00-idle-bell")?;
+    hub.lock().obs.rec = crate::obs::Run::sample(725.0);
+    shot(&mut app, "00-idle-rec")?;
+    app.cfg.reminders.clear();
+    app.slit = true;
+    shot(&mut app, "00-slit-rec")?;
+    app.slit = false;
+    hub.lock().obs = Default::default();
+    hub.lock().sys.call = None;
+    let song = hub.lock().media.as_ref().map(|m| crate::lyrics::Song { title: m.title.clone(), artist: m.artist.clone(), len: m.len }).unwrap();
+    app.view.asked = Some((song.title.clone(), song.artist.clone()));
+    let lines = crate::lyrics::parse("[00:10]The first of the sample lines\n[01:30]City lights are humming low\n[01:36]This is the line being sung right now\n[01:45]\n[01:50]A much longer sample line that keeps going on until it has run out of the room it was given here\n[02:00]And one more to finish");
+    hub.lock().lyrics = Some(crate::lyrics::Lyrics { song, lines });
+    shot(&mut app, "00-idle-lyrics")?;
+    app.open = true;
+    app.view.tab = Tab::Music;
+    shot(&mut app, "16-Lyrics")?;
+    hub.lock().lyrics = None;
+    app.view.tab = Tab::Shelf;
+    app.view.share = crate::net::share(files.clone(), dir.join("in"), Box::new(|_| {}));
+    app.view.phone = true;
+    shot(&mut app, "11-Phone")?;
+    app.view.share = None;
+    app.view.tab = Tab::Music;
+    app.cfg.art_backdrop = true;
+    shot(&mut app, "12-Backdrop")?;
+    app.view.settings = true;
+    app.cfg.art_backdrop = false;
+    shot(&mut app, "13-Settings")?;
+    app.view.settings = false;
+    app.cfg.surface = 3;
+    app.cfg.progress = 3;
+    app.cfg.shape = 0;
+    shot(&mut app, "14-Lavender-island")?;
+    // Nothing available at all.
+    app.cfg = Config { sites: vec![], ..Default::default() };
+    *hub.lock() = Shared::default();
+    app.view.clips.clear();
+    app.view.page = 0;
+    for (i, (t, _)) in TABS.iter().enumerate() {
+        app.view.tab = *t;
+        shot(&mut app, &format!("{:02}-empty-{t:?}", 20 + i))?;
+    }
+    app.open = false;
+    shot(&mut app, "30-empty-idle")
+}

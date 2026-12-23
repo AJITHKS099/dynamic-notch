@@ -1,0 +1,171 @@
+//! What the worker threads know, shared with the UI thread.
+
+use crate::gfx::{Col, Img};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+#[derive(Clone)]
+pub struct Media {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub pos: f64,
+    pub at: Instant,
+    pub len: f64,
+    pub art: Option<Arc<Img>>,
+    pub soft: Option<Arc<Img>>,
+    pub accent: Col,
+}
+impl Media {
+    pub fn now(&self) -> f64 {
+        let p = if self.playing { self.pos + self.at.elapsed().as_secs_f64() } else { self.pos };
+        p.clamp(0.0, self.len.max(0.0))
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Audio {
+    pub volume: f32,
+    pub muted: bool,
+    pub mic_muted: bool,
+    pub has_mic: bool,
+    pub out_name: String,
+    pub mic_name: String,
+    pub out_level: f32,
+    pub mic_level: f32,
+    pub bands: [f32; 5],
+}
+
+#[derive(Default, Clone)]
+pub struct System {
+    pub brightness: Option<f32>,
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    pub battery: Option<(u8, bool)>,
+    /// 0 battery, 1 balanced, 2 performance.
+    pub power: Option<usize>,
+    /// App using the microphone, and when it started (seconds since 1601).
+    pub call: Option<(String, u64)>,
+}
+
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Stats {
+    pub cpu: Option<f32>,
+    pub cpu_temp: Option<f32>,
+    pub gpu: Option<f32>,
+    pub gpu_temp: Option<f32>,
+    pub ram: Option<f32>,
+    pub argus: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Weather {
+    pub temp: f32,
+    pub hi: f32,
+    pub lo: f32,
+    pub code: u32,
+    pub day: bool,
+    pub place: String,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub media: Option<Media>,
+    pub audio: Audio,
+    pub sys: System,
+    pub stats: Stats,
+    pub weather: Option<Result<Weather, String>>,
+    pub thumbs: HashMap<PathBuf, Option<Arc<Img>>>,
+    /// Paths chosen in a file dialog: (purpose, paths).
+    pub picked: Vec<(Pick, Vec<PathBuf>)>,
+    /// New clipboard entries, oldest first.
+    pub copied: Vec<crate::clipboard::Kind>,
+    /// Shelf files found to be missing.
+    pub gone: Vec<PathBuf>,
+    pub agents: Vec<crate::agents::Agent>,
+    pub lyrics: Option<crate::lyrics::Lyrics>,
+    pub obs: crate::obs::Obs,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    Shelf,
+    App,
+    SaveTo,
+}
+
+pub enum MediaCmd {
+    Toggle,
+    Next,
+    Prev,
+    Seek(f64),
+}
+pub enum AudioCmd {
+    Volume(f32),
+    ToggleMute,
+    ToggleMic,
+    TestSpeakers,
+}
+pub enum SysCmd {
+    Brightness(f32),
+    Wifi(bool),
+    Bluetooth(bool),
+    Power(usize),
+}
+
+/// Something to look up online.
+pub enum Ask {
+    City(String),
+    Lyrics(crate::lyrics::Song),
+}
+
+#[derive(Clone)]
+pub struct Cmds {
+    pub media: Sender<MediaCmd>,
+    pub audio: Sender<AudioCmd>,
+    pub sys: Sender<SysCmd>,
+    pub ask: Sender<Ask>,
+    pub thumb: Sender<PathBuf>,
+    pub chore: Sender<crate::watch::Chore>,
+}
+
+/// Which costly readings are on screen right now.
+#[derive(Default)]
+pub struct Wants {
+    pub mic_level: AtomicBool,
+    pub stats: AtomicBool,
+    pub spectrum: AtomicBool,
+    pub agents: AtomicBool,
+}
+
+pub struct Hub {
+    pub shared: Mutex<Shared>,
+    pub wants: Wants,
+    pub hwnd: AtomicIsize,
+    pub maximized: AtomicBool,
+    pub fullscreen: AtomicBool,
+}
+
+impl Hub {
+    pub fn new() -> Arc<Hub> {
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false) })
+    }
+    pub fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Asks the UI thread to draw again.
+    pub fn wake(&self) {
+        let h = self.hwnd.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as _)), WM_APP, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}

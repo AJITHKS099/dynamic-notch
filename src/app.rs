@@ -1,0 +1,346 @@
+//! Ties state, motion and views together into one frame.
+
+use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry1;
+use crate::anim::{smooth, Spring};
+use crate::gfx::*;
+use crate::state::*;
+use crate::store::Config;
+use crate::ui::*;
+use crate::views::{self, Action, Cx, Tab, View, IDLE_H, OVERLAY, SLIT_H, W};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+
+/// Window size in design units; the island hangs from the top centre.
+pub const WIN_W: f32 = 900.0;
+pub const WIN_H: f32 = 640.0;
+
+/// 0 for the slit, 1 at the closed notch's height and above.
+fn full(h: f32) -> f32 {
+    ((h - SLIT_H) / (IDLE_H - SLIT_H)).clamp(0.0, 1.0)
+}
+
+pub struct App {
+    pub ui: Ui,
+    pub hub: Arc<Hub>,
+    pub cmd: Cmds,
+    pub cfg: Config,
+    pub view: View,
+    pub open: bool,
+    w: Spring,
+    h: Spring,
+    shown: Tab,
+    /// Content fade during a tab change; negative while fading out.
+    fade: f32,
+    over: f32,
+    /// A window is maximized: the closed island is a thin slit.
+    pub slit: bool,
+    /// Visibility of the closed notch's contents.
+    idle: f32,
+    resting: bool,
+    /// The last outline drawn, and the size it was made for.
+    outline: Option<([f32; 6], ID2D1PathGeometry1)>,
+    /// Area that takes the mouse, in design units.
+    pub area: R,
+}
+
+impl App {
+    pub fn new(g: Gfx, hub: Arc<Hub>, cmd: Cmds, cfg: Config) -> App {
+        let ui = Ui::new(g, views::themes(cfg.surface));
+        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, idle: 1.0, resting: true, outline: None, area: r(0.0, 0.0, 1.0, 1.0) }
+    }
+
+    /// Where a shape of this height sits: a floating island tucks closer to the edge as a slit.
+    fn box_of(&self, w: f32, h: f32) -> R {
+        let y = if self.cfg.shape == 0 { 4.0 + 6.0 * full(h) } else { 0.0 };
+        r(WIN_W / 2.0 - w / 2.0, y, w, h)
+    }
+
+    pub fn set_open(&mut self, on: bool) {
+        if self.open == on {
+            return;
+        }
+        self.open = on;
+        if !on {
+            self.view.settings = false;
+            self.view.share_failed = false;
+            self.view.city_edit = false;
+            self.view.adding = false;
+            self.ui.focus = None;
+        }
+    }
+
+    /// Jumps straight to the end of every animation (for snapshots).
+    pub fn settle(&mut self) {
+        for _ in 0..120 {
+            self.ui.dt = 0.05;
+            self.motion();
+        }
+    }
+
+    fn motion(&mut self) -> bool {
+        let (tw, th) = if self.open {
+            (W, views::height(self.view.tab, &self.hub.lock(), &self.cfg))
+        } else {
+            let w = views::idle_width(&self.hub.lock(), &self.cfg, &self.view, self.slit);
+            if self.slit { (w * 0.5, SLIT_H) } else { (w, IDLE_H) }
+        };
+        self.w.target = tw;
+        self.h.target = th;
+        let dt = self.ui.dt;
+        let mut m = self.w.step(dt) | self.h.step(dt);
+        if self.view.tab != self.shown && self.open {
+            // Out in 80 ms, then in over 180 ms.
+            self.fade -= dt / 0.08;
+            if self.fade <= 0.0 {
+                self.fade = 0.0;
+                self.shown = self.view.tab;
+            }
+            m = true;
+        } else if self.fade < 1.0 {
+            self.fade = (self.fade + dt / 0.18).min(1.0);
+            m = true;
+        }
+        if !self.open {
+            self.shown = self.view.tab;
+            self.fade = 1.0;
+        }
+        let to = (self.view.settings && self.open) as i32 as f32;
+        self.over = crate::anim::ease(self.over, to, 20.0, dt);
+        let show = (!self.open && !self.slit) as i32 as f32;
+        self.idle = crate::anim::ease(self.idle, show, if show > 0.0 { 16.0 } else { 30.0 }, dt);
+        m | (self.over != to) | (self.idle != show)
+    }
+
+    /// Looks up words once per song, and only while they could be seen.
+    fn ask_words(&mut self) {
+        if self.cfg.lyrics == 0 || (self.slit && !self.open) || (!self.open && self.cfg.lyrics < 2) {
+            return;
+        }
+        let mut s = self.hub.lock();
+        let Some(m) = s.media.as_ref().filter(|m| m.playing) else { return };
+        if self.view.asked.as_ref().is_some_and(|a| a.0 == m.title && a.1 == m.artist) {
+            return;
+        }
+        let song = crate::lyrics::Song { title: m.title.clone(), artist: m.artist.clone(), len: m.len };
+        self.view.asked = Some((song.title.clone(), song.artist.clone()));
+        self.view.lyric = -1.0;
+        s.lyrics = None;
+        let _ = self.cmd.ask.send(Ask::Lyrics(song));
+    }
+
+    /// Announces reminders that have come due. Over a fullscreen app it only makes the sound.
+    pub fn remind(&mut self, hidden: bool) {
+        let now = crate::remind::now();
+        let Some(due) = self.cfg.reminders.iter().map(|r| r.due).filter(|d| *d <= now && *d > self.view.announced).max() else { return };
+        // Never pull a text field away while someone is typing.
+        if self.ui.focus.is_some() {
+            return;
+        }
+        self.view.announced = due;
+        let _ = self.cmd.audio.send(AudioCmd::TestSpeakers);
+        if !hidden {
+            self.view.reminded = Some(std::time::Instant::now());
+            (self.view.tab, self.view.page) = (Tab::Widgets, 2);
+            self.set_open(true);
+        }
+    }
+
+    /// Draws only the festive scene, over an otherwise unchanged frame.
+    pub fn draw_scene(&mut self) {
+        let Some((gap, _)) = self.view.gap else { return };
+        let b = self.box_of(self.w.x, self.h.x);
+        let (hub, mut act) = (self.hub.clone(), vec![]);
+        let mut shared = hub.lock();
+        let mut cx = Cx { ui: &mut self.ui, s: &mut shared, c: &mut self.cfg, v: &mut self.view, cmd: &self.cmd, act: &mut act };
+        cx.ui.enter(b.x, b.y);
+        views::season(&mut cx, gap);
+        cx.ui.leave(b.x, b.y);
+    }
+
+    /// Draws everything except starting and presenting the frame. Returns actions to carry out.
+    pub fn draw(&mut self) -> Vec<Action> {
+        let mut act = vec![];
+        self.ui.moving = false;
+        self.ui.calm = 0.0;
+        self.view.gap = None;
+        self.ui.live = None;
+        self.view.sending = self.view.share.as_ref().and_then(|s| s.progress());
+        self.ui.hand = false;
+        self.ui.th = views::themes(self.cfg.surface);
+        if let Some((end, _)) = self.view.timer {
+            if self.ui.now >= end {
+                self.view.timer = None;
+                self.view.timer_rang = Some(self.ui.now);
+                (self.view.tab, self.view.page) = (Tab::Widgets, 1);
+                let _ = self.cmd.audio.send(AudioCmd::TestSpeakers);
+                self.set_open(true);
+            }
+        }
+        let gliding = self.motion();
+        self.ui.moving |= gliding;
+        self.ui.g.glide = gliding;
+        self.view.gliding = gliding;
+        self.view.wake = None;
+        self.ask_words();
+        let b = self.box_of(self.w.x.max(40.0), self.h.x.max(4.0));
+        let target = self.box_of(self.w.target, self.h.target);
+        // How open the shape is, 0 to 1.
+        // Height counts too, because a closed notch with lyrics on it is wide.
+        let p = ((self.w.x - 397.0) / (W - 397.0)).min((self.h.x - IDLE_H) / (Tab::Music.height() - IDLE_H)).clamp(0.0, 1.0);
+        let notch = self.cfg.shape == 1;
+        let f = full(b.h);
+        let rad = if notch { 7.0 + 19.0 * f + 36.0 * p } else { (IDLE_H / 2.0) + 21.0 * p };
+        let flare = if notch { 3.0 + 7.0 * f + 6.0 * p } else { 0.0 };
+        let th = self.ui.th;
+        // A notch starts just above the screen, which hides the outline along its top edge.
+        let up = if notch { 2.0 } else { 0.0 };
+        let key = [b.x, b.y - up, b.w, b.h + up, rad, flare];
+        let geo = match &self.outline {
+            Some((k, g)) if *k == key => g.clone(),
+            _ => {
+                let Ok(g) = self.ui.g.island(r(key[0], key[1], key[2], key[3]), rad, flare) else { return act };
+                self.outline = Some((key, g.clone()));
+                g
+            }
+        };
+        self.ui.g.fill_geo(&geo, th.bg);
+
+        let hub = self.hub.clone();
+        let mut shared = hub.lock();
+        let tab = self.shown;
+        let idle_a = self.idle * (1.0 - smooth(0.02, 0.3, p)) * smooth(0.25, 0.9, f);
+        let open_a = smooth(0.25, 0.8, p);
+        let fade = smooth(0.0, 1.0, self.fade);
+        // Coming in, new content rises a little into place.
+        let rise = if self.shown == self.view.tab { (1.0 - fade) * 7.0 } else { 0.0 };
+        // The panel grows the last few percent with the shape.
+        let zoom = 0.95 + 0.05 * smooth(0.2, 1.0, p);
+        let over = self.over;
+        let mouse = self.ui.inp;
+        if self.view.settings || over > 0.5 {
+            // The settings card covers the panel, except for the tab row.
+            if self.ui.inp.y > b.y + 50.0 {
+                self.ui.inp = Input { x: -9999.0, y: -9999.0, ..Default::default() };
+            }
+        }
+        let mut cx = Cx { ui: &mut self.ui, s: &mut shared, c: &mut self.cfg, v: &mut self.view, cmd: &self.cmd, act: &mut act };
+        if open_a > 0.0 {
+            // Content keeps its final size and is revealed by the growing shape.
+            let x0 = WIN_W / 2.0 - W / 2.0;
+            // At rest only a full-bleed picture still needs masking to the outline.
+            let mask = gliding || open_a < 1.0 || (tab == Tab::Music && cx.c.art_backdrop) || cx.ui.fade(("backdrop", 0), false, 0.0) > 0.0;
+            if mask {
+                cx.ui.g.layer(Some(&geo), b, open_a);
+            }
+            cx.ui.enter(x0, b.y);
+            if cx.ui.inp.pressed {
+                cx.v.press = (cx.ui.inp.x, cx.ui.inp.y);
+            }
+            let live = self.open && p > 0.6;
+            let keep = cx.ui.inp;
+            if !live {
+                cx.ui.inp = Input { x: -9999.0, y: -9999.0, ..Default::default() };
+            }
+            views::backdrop(&mut cx, self.h.x, tab);
+            cx.ui.g.turn(0.0, zoom, W / 2.0, 0.0);
+            views::header(&mut cx);
+            if fade < 1.0 {
+                cx.ui.g.layer(None, r(0.0, 0.0, W, b.h.max(400.0) + 40.0), fade);
+                cx.ui.g.offset(0.0, rise);
+            }
+            views::body(&mut cx, tab);
+            if fade < 1.0 {
+                cx.ui.g.pop();
+                cx.ui.g.unlayer();
+            }
+            cx.ui.g.pop();
+            cx.ui.inp = keep;
+            cx.ui.leave(x0, b.y);
+            if mask {
+                cx.ui.g.unlayer();
+            }
+        }
+        if idle_a > 0.0 {
+            // Masking to the outline is costly, and at rest everything fits inside it.
+            let mask = gliding || idle_a < 1.0;
+            if mask {
+                cx.ui.g.layer(Some(&geo), b, idle_a);
+            }
+            // Contents stay centred while the notch grows out of a slit.
+            let y = b.y + ((b.h - IDLE_H) / 2.0).min(0.0);
+            cx.ui.enter(b.x, y);
+            views::idle(&mut cx, b.w);
+            cx.ui.leave(b.x, y);
+            if mask {
+                cx.ui.g.unlayer();
+            }
+        }
+        // A hairline of progress along the closed island while files move.
+        if let Some(q) = cx.v.sending.filter(|_| p == 0.0) {
+            let side = 12.0 + 24.0 * f;
+            let t = r(b.x + side, b.y + b.h - 5.5, b.w - side * 2.0, 2.6);
+            cx.ui.g.rect(t, 1.3, FG.a(0.18));
+            cx.ui.g.rect(r(t.x, t.y, (t.w * q).max(2.6), t.h), 1.3, GREEN);
+        }
+        // On the slit, amber for a waiting reminder and red while OBS records or streams.
+        if f < 1.0 && p == 0.0 && cx.v.sending.is_none() {
+            let bell = cx.c.reminders.iter().any(|r| r.due <= crate::remind::now());
+            let on = |r: &Option<crate::obs::Run>| r.as_ref().is_some_and(|r| !r.paused);
+            if bell || on(&cx.s.obs.rec) || on(&cx.s.obs.live) {
+                let n = 34.0;
+                cx.ui.g.rect(r(b.cx() - n / 2.0, b.y + b.h - 6.0, n, 3.0), 1.5, if bell { hex(0xFFB340) } else { RED }.a(1.0 - f));
+            }
+        }
+        cx.ui.g.stroke_geo(&geo, 1.5, th.edge.a(if cx.c.surface == 0 { 0.55 } else { 0.9 }));
+        cx.ui.inp = mouse;
+        let x0 = WIN_W / 2.0 - W / 2.0;
+        if over > 0.0 {
+            let o = OVERLAY;
+            cx.ui.enter(x0, b.y + (1.0 - over) * 16.0);
+            let ob = r(o.x - 20.0, o.y - 20.0, o.w + 40.0, o.h + 60.0);
+            cx.ui.g.layer(None, ob, over);
+            views::overlay(&mut cx);
+            cx.ui.g.unlayer();
+            cx.ui.leave(x0, b.y + (1.0 - over) * 16.0);
+        }
+        drop(shared);
+        // Clicking away from a text field leaves it.
+        if self.ui.inp.pressed && self.ui.focus.is_some() && !self.ui.pressing_focus() {
+            self.ui.focus = None;
+        }
+        self.ui.end_frame();
+        self.ui.moving |= self.ui.focus.is_some();
+
+        // While moving, take the mouse over the whole path so nothing is cut off.
+        let mut a = target;
+        if b != target {
+            a = a.union(&b);
+            a = r(a.x - 16.0, a.y, a.w + 32.0, a.h + 16.0);
+        }
+        a = r(a.x - 17.0, a.y, a.w + 34.0, a.h + 1.0);
+        if over > 0.0 {
+            a = a.union(&r(x0 + OVERLAY.x - 14.0, b.y, OVERLAY.w + 28.0, OVERLAY.y + OVERLAY.h + 20.0));
+        }
+        // Reshaping the clickable area costs a frame, so do it once at the start and once at the end.
+        let resting = !gliding;
+        self.area = if resting || self.resting { a } else { self.area.union(&a) };
+        self.resting = resting;
+
+        let w = &hub.wants;
+        let playing = hub.lock().media.as_ref().is_some_and(|m| m.playing);
+        w.mic_level.store(self.open && self.view.tab == Tab::Calls, Relaxed);
+        w.agents.store(self.open, Relaxed);
+        w.stats.store(self.open && self.view.tab == Tab::Widgets && self.view.page == 1, Relaxed);
+        w.spectrum.store(!self.open && !self.slit && playing && self.cfg.visualizer < 3, Relaxed);
+        act
+    }
+
+    /// True when (x, y) in window design units is over the island or its settings card.
+    pub fn over(&self, x: f32, y: f32) -> bool {
+        let t = self.box_of(self.w.target, self.h.target);
+        let b = self.box_of(self.w.x, self.h.x).union(&t);
+        let grown = r(b.x - 14.0, -5.0, b.w + 28.0, b.y + b.h + 19.0);
+        let o = OVERLAY;
+        grown.has(x, y) || (self.view.settings && r(WIN_W / 2.0 - W / 2.0 + o.x, o.y, o.w, o.h + 24.0).has(x, y))
+    }
+}

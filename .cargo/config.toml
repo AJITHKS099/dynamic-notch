@@ -1,0 +1,6 @@
+# Settings for one PC only, such as another build folder, go in .cargo/local.toml (not in git).
+include = [{ path = "local.toml", optional = true }]
+
+# Runs on PCs without the Visual C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/PDBALTPATH:%_PDB%"]

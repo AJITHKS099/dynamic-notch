@@ -1,0 +1,679 @@
+#![windows_subsystem = "windows"]
+
+mod agents;
+mod anim;
+mod app;
+mod audio;
+mod clipboard;
+mod drawer;
+mod gfx;
+mod icons;
+mod install;
+mod lyrics;
+mod media;
+mod net;
+mod obs;
+#[cfg(debug_assertions)]
+mod perf;
+mod remind;
+mod shell;
+mod snapshot;
+mod state;
+mod stats;
+mod store;
+mod system;
+mod ui;
+mod views;
+mod watch;
+
+use app::{App, WIN_H, WIN_W};
+use state::*;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+use views::{Action, Tab};
+use windows::core::{w, Result};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::AddClipboardFormatListener;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Window messages become plain events, handled outside the window procedure.
+enum Ev {
+    Move,
+    Down,
+    Up,
+    Right,
+    Wheel(f32),
+    Char(char),
+    Clip,
+    Mute,
+    Layout,
+    Blur,
+    Wake,
+    Drag(shell::Drop),
+    #[cfg(debug_assertions)]
+    Report,
+}
+
+#[cfg(debug_assertions)]
+const TEST_POINTER: u32 = WM_APP + 1;
+#[cfg(debug_assertions)]
+const TEST_REPORT: u32 = WM_APP + 2;
+#[cfg(debug_assertions)]
+thread_local!(static TEST: Cell<Option<POINT>> = const { Cell::new(None) });
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(vec![]) };
+    static HAND: Cell<bool> = const { Cell::new(false) };
+}
+fn push(e: Ev) {
+    EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match m {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => push(Ev::Move),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            unsafe { SetCapture(h) };
+            push(Ev::Down);
+        }
+        WM_LBUTTONUP => {
+            let _ = unsafe { ReleaseCapture() };
+            push(Ev::Up);
+        }
+        WM_RBUTTONUP => push(Ev::Right),
+        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16) as i16 as f32 / 120.0)),
+        WM_MOUSEHWHEEL => push(Ev::Wheel(-((wp.0 >> 16) as i16 as f32) / 120.0)),
+        WM_CHAR => {
+            // Characters outside the basic plane arrive as two halves.
+            thread_local!(static HIGH: Cell<u16> = const { Cell::new(0) });
+            let u = wp.0 as u16;
+            if (0xD800..0xDC00).contains(&u) {
+                HIGH.set(u);
+            } else if (0xDC00..0xE000).contains(&u) {
+                if let Some(Ok(c)) = char::decode_utf16([HIGH.get(), u]).next() {
+                    push(Ev::Char(c));
+                }
+            } else if let Some(c) = char::from_u32(u as u32) {
+                push(Ev::Char(c));
+            }
+        }
+        WM_CLIPBOARDUPDATE => push(Ev::Clip),
+        WM_HOTKEY => push(Ev::Mute),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Layout),
+        WM_ACTIVATE if wp.0 as u16 == 0 => push(Ev::Blur),
+        WM_APP => push(Ev::Wake),
+        // Debug builds accept a pretend pointer, so tests need not move the real mouse.
+        #[cfg(debug_assertions)]
+        TEST_POINTER => {
+            TEST.set(Some(POINT { x: wp.0 as i32, y: lp.0 as i32 }));
+            push(Ev::Move);
+        }
+        #[cfg(debug_assertions)]
+        TEST_REPORT => push(Ev::Report),
+        WM_SETCURSOR => {
+            unsafe { SetCursor(LoadCursorW(None, if HAND.get() { IDC_HAND } else { IDC_ARROW }).ok()) };
+            return LRESULT(1);
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+        }
+        _ => return unsafe { DefWindowProcW(h, m, wp, lp) },
+    }
+    LRESULT(0)
+}
+
+/// Position and size of the window for the main screen: x, y, width, height, scale.
+fn place(size: usize) -> (i32, i32, i32, i32, f32) {
+    unsafe {
+        let mon = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let b = mi.rcMonitor;
+        let mut z = dx as f32 / 96.0 * [0.54, 0.62, 0.72][size.min(2)];
+        z = z.min((b.right - b.left) as f32 / WIN_W);
+        let (w, h) = ((WIN_W * z).ceil() as i32, (WIN_H * z).ceil() as i32);
+        (b.left + (b.right - b.left - w) / 2, b.top, w, h, z)
+    }
+}
+
+/// Asks Windows to run this thread promptly and at full speed. Background apps are otherwise
+/// moved to slow cores, which shows up as stutter.
+fn prefer_smooth() {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let s = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED, StateMask: 0 };
+        let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s as *const _ as _, size_of_val(&s) as u32);
+    }
+}
+
+/// How far to advance motion for a frame that took `gap` seconds to arrive.
+/// Screens show frames at even steps, so motion advances in even steps too.
+fn step(gap: f32, period: f32, was_moving: bool) -> f32 {
+    if !was_moving {
+        // The wait before an animation is not part of it.
+        return period;
+    }
+    let n = (gap / period).round().max(1.0);
+    let even = n * period;
+    if (gap - even).abs() < period * 0.3 || gap < period { even } else { gap }.min(0.05)
+}
+
+fn main() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(None)?;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--snapshot") {
+        return snapshot::run(&PathBuf::from(args.get(2).cloned().unwrap_or("snapshots".into())));
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let silent = args.iter().any(|a| a == "--silent");
+    match install::job(&exe, args.get(1).map(|a| a.as_str())) {
+        install::Job::Install => return Ok(install::install(silent)),
+        install::Job::Remove => return Ok(install::remove(silent)),
+        install::Job::Run => {}
+    }
+    let _one = unsafe { CreateMutexW(None, true, w!("DynamicIslandSingleInstance"))? };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Ok(());
+    }
+    // Without this, a PC that cannot show the island would show nothing at all.
+    run().inspect_err(|e| install::alert(&format!("Dynamic Notch could not start.\n\n{}", e.message())))
+}
+
+fn run() -> Result<()> {
+    prefer_smooth();
+    let cfg = store::load(&store::file());
+    let (mut x, mut y, mut ww, mut wh, mut z) = place(cfg.size);
+    let hwnd = unsafe {
+        let inst = GetModuleHandleW(None)?.into();
+        let class = w!("DynamicIsland");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: class, ..Default::default() });
+        CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!("Dynamic Notch"), WS_POPUP, x, y, ww, wh, None, None, Some(inst), None)?
+    };
+    let hub = Hub::new();
+    hub.hwnd.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    let (media, r1) = channel();
+    let (audio, r2) = channel();
+    let (sys, r3) = channel();
+    let (ask, r4) = channel();
+    let (thumb, r5) = channel();
+    let (chore, r6) = channel();
+    let (clip, r7) = channel();
+    let go = |f: Box<dyn FnOnce(std::sync::Arc<Hub>) + Send>| {
+        let h = hub.clone();
+        std::thread::spawn(move || f(h));
+    };
+    go(Box::new(|h| media::run(h, r1)));
+    go(Box::new(|h| audio::run(h, r2)));
+    go(Box::new(|h| system::run(h, r3)));
+    go(Box::new(|h| net::run(h, r4)));
+    go(Box::new(|h| shell::thumbs(h, r5)));
+    go(Box::new(stats::run));
+    go(Box::new(watch::windows));
+    go(Box::new(agents::run));
+    go(Box::new(obs::run));
+    go(Box::new(|h| watch::chores(h, r6)));
+    go(Box::new(|h| watch::clips(h, r7)));
+    go(Box::new(|_| {
+        views::zones();
+    }));
+    if !cfg.city.is_empty() {
+        let _ = ask.send(Ask::City(cfg.city.clone()));
+    }
+    let cmd = Cmds { media, audio, sys, ask, thumb, chore };
+    let mut saved = cfg.clone();
+    let mut app = App::new(gfx::Gfx::new(Some(hwnd), ww as u32, wh as u32, z)?, hub.clone(), cmd, cfg);
+    app.view.autostart = shell::autostart();
+    unsafe {
+        let _ = AddClipboardFormatListener(hwnd);
+        // Fails when another app owns the shortcut; the Calls tab still works.
+        let _ = RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M' as u32);
+        let t: IDropTarget = shell::Target { send: Box::new(|d| push(Ev::Drag(d))) }.into();
+        let _ = RegisterDragDrop(hwnd, &t);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+
+    let t0 = Instant::now();
+    let mut last = Instant::now();
+    let mut dirty = true;
+    let mut region = (0, 0, 0, 0);
+    let mut hover: Option<Instant> = None;
+    let mut away: Option<Instant> = None;
+    let mut dropping = false;
+    let mut hold = Instant::now();
+    let mut hidden = false;
+    let mut checked = Instant::now();
+    let mut back: Option<HWND> = None;
+    let mut typing = false;
+    let mut changed: Option<Instant> = None;
+    // When the island last did something worth keeping memory ready for; none once that has been given back.
+    let mut used = Some(Instant::now());
+    // Starting up leaves plenty behind, so the first time comes soon. Later it waits until the island is
+    // really left alone, because the next opening then drops a few frames.
+    let mut rest = Duration::from_secs(20);
+    #[cfg(debug_assertions)]
+    let mut perf = perf::Perf::default();
+    let scene = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }?;
+    let mut moved = false;
+    // Whole frames drawn since anything but the scene changed. The screen cycles through three buffers.
+    let mut same = 0;
+    let mut waiting: Vec<Action> = vec![];
+    loop {
+        // Wait for something to do.
+        let mut tick = false;
+        if !dirty && !app.ui.moving && app.ui.live.is_none() {
+            let ms = if hover.is_some() || app.open { 16 } else { 500 };
+            let ms = app.view.wake.map_or(ms, |t| ms.min(t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1));
+            // A slow background scene draws on its own timer; anything else still wakes us at once.
+            if app.ui.calm > 0.0 && !hidden {
+                let hit = unsafe { MsgWaitForMultipleObjectsEx(Some(&[scene]), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+                tick = hit == WAIT_OBJECT_0;
+            } else {
+                unsafe { MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+            }
+        } else if !hidden {
+            app.ui.g.wait();
+        }
+        if app.view.wake.is_some_and(|t| t <= Instant::now()) {
+            app.view.wake = None;
+            dirty = true;
+        }
+        #[cfg(debug_assertions)]
+        perf.mark("screen wait");
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if m.message == WM_QUIT {
+                let _ = store::save(&store::file(), &app.cfg);
+                return Ok(());
+            }
+            unsafe {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        #[cfg(debug_assertions)]
+        perf.mark("messages");
+        // Mouse position comes from the system, so it is right even outside the window.
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        #[cfg(debug_assertions)]
+        if let Some(t) = TEST.get() {
+            p = t;
+        }
+        (app.ui.inp.x, app.ui.inp.y) = ((p.x - x) as f32 / z, (p.y - y) as f32 / z);
+        let inside = app.over(app.ui.inp.x, app.ui.inp.y);
+
+        app.ui.inp.pressed = false;
+        app.ui.inp.released = false;
+        app.ui.inp.right = false;
+        app.ui.inp.wheel = 0.0;
+        for e in EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut())) {
+            // While one part moves, its next frame also notices the mouse; anything it starts then redraws all.
+            dirty |= !(matches!(e, Ev::Move) && app.ui.live.is_some() && !app.ui.inp.down);
+            match e {
+                Ev::Move => {
+                    if !app.open && hover.is_none() && inside {
+                        hover = Some(Instant::now());
+                    }
+                }
+                Ev::Down => {
+                    app.ui.inp.pressed = true;
+                    app.ui.inp.down = true;
+                    if !app.open {
+                        app.set_open(true);
+                        app.ui.inp.pressed = false;
+                    }
+                }
+                Ev::Up => {
+                    app.ui.inp.released = true;
+                    app.ui.inp.down = false;
+                }
+                Ev::Right => app.ui.inp.right = true,
+                Ev::Wheel(d) => app.ui.inp.wheel += d,
+                Ev::Char('\u{16}') => {
+                    let t = clipboard::text(hwnd).unwrap_or_default();
+                    app.ui.typed.extend(t.chars().filter(|c| !c.is_control()));
+                }
+                Ev::Char(c) => app.ui.typed.push(c),
+                Ev::Clip => {
+                    let _ = clip.send(());
+                }
+                Ev::Mute => {
+                    let _ = app.cmd.audio.send(AudioCmd::ToggleMic);
+                }
+                Ev::Layout => {
+                    (x, y, ww, wh, z) = place(app.cfg.size);
+                    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, ww, wh, SWP_NOACTIVATE) };
+                    app.ui.g.resize(ww as u32, wh as u32, z);
+                    region = (0, 0, 0, 0);
+                }
+                Ev::Blur => app.ui.focus = None,
+                Ev::Wake => {}
+                #[cfg(debug_assertions)]
+                Ev::Report => perf.report(1000.0 / 165.0),
+                Ev::Drag(d) => match d {
+                    shell::Drop::Over => {
+                        dropping = true;
+                        app.view.tab = Tab::Shelf;
+                        app.view.phone = false;
+                        app.set_open(true);
+                    }
+                    shell::Drop::Left => dropping = false,
+                    shell::Drop::Files(v) => {
+                        dropping = false;
+                        add_to_shelf(&mut app, v);
+                    }
+                },
+            }
+        }
+        let (picked, copied, gone) = {
+            let mut s = hub.lock();
+            (std::mem::take(&mut s.picked), std::mem::take(&mut s.copied), std::mem::take(&mut s.gone))
+        };
+        for k in copied {
+            clipboard::add(&mut app.view.clips, k);
+        }
+        app.cfg.shelf.retain(|p| !gone.contains(p));
+        let slit = hub.maximized.load(Relaxed);
+        if slit != app.slit {
+            app.slit = slit;
+            dirty = true;
+        }
+        for (why, v) in picked {
+            match why {
+                Pick::Shelf => add_to_shelf(&mut app, v),
+                Pick::App => app.cfg.apps.extend(v.into_iter().take(6usize.saturating_sub(app.cfg.apps.len()))),
+                Pick::SaveTo => {
+                    if let Some(d) = v.into_iter().next() {
+                        shell::copy_into(app.cfg.shelf.clone(), d);
+                    }
+                }
+            }
+        }
+
+        // Open after a short rest on the notch, close shortly after leaving.
+        if let Some(t) = hover {
+            if !inside {
+                hover = None;
+            } else if t.elapsed() > Duration::from_millis(70) {
+                hover = None;
+                app.set_open(true);
+                hold = Instant::now();
+                dirty = true;
+            }
+        }
+        if app.open {
+            let busy = dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
+            if inside || busy {
+                away = None;
+            } else {
+                let t = *away.get_or_insert_with(Instant::now);
+                if t.elapsed() > Duration::from_millis(200) && hold.elapsed() > Duration::from_millis(500) {
+                    app.set_open(false);
+                    away = None;
+                    dirty = true;
+                }
+            }
+        } else {
+            away = None;
+        }
+        let f = hub.fullscreen.load(Relaxed);
+        if f != hidden {
+            hidden = f;
+            app.set_open(false);
+            unsafe {
+                let _ = ShowWindow(hwnd, if f { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+        }
+        if checked.elapsed() > Duration::from_millis(900) && !app.ui.moving {
+            checked = Instant::now();
+            if !hidden && app.ui.live.is_none() {
+                // Stay above other always-on-top windows.
+                unsafe {
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+            app.view.drawer = drawer::current();
+            app.remind(hidden);
+            dirty = true;
+        }
+        if app.open || app.ui.moving {
+            used = Some(Instant::now());
+        } else if used.is_some_and(|t| t.elapsed() > rest) {
+            (used, rest) = (None, Duration::from_secs(120));
+            app.ui.g.trim();
+            shell::give_back();
+            dirty = true;
+        }
+        if hidden {
+            dirty = false;
+            app.ui.moving = false;
+            app.ui.live = None;
+            app.ui.inp.down = false;
+            std::thread::sleep(Duration::from_millis(30));
+            continue;
+        }
+        if app.view.share.as_ref().is_some_and(|s| s.over()) {
+            app.view.share = None;
+            app.view.phone = false;
+            dirty = true;
+        }
+        if !dirty && !app.ui.moving && app.ui.live.is_none() && !tick {
+            continue;
+        }
+        if dirty || app.ui.moving {
+            same = 0;
+        }
+        let still = same >= 3 && !app.ui.g.lost;
+        let how = match (app.ui.live, app.view.gap) {
+            (Some(p), _) if still => gfx::Frame::Part(p),
+            (None, Some((_, p))) if still => gfx::Frame::Over(p),
+            _ => gfx::Frame::Whole,
+        };
+
+        let dt = last.elapsed().as_secs_f32();
+        last = Instant::now();
+        app.ui.dt = step(dt, app.ui.g.period, moved);
+        app.ui.beat += app.ui.dt;
+        app.ui.now = t0.elapsed().as_secs_f64();
+        #[cfg(debug_assertions)]
+        perf.mark("chores");
+        if app.ui.g.begin(how).is_err() {
+            // The graphics driver is restarting: try again shortly.
+            std::thread::sleep(Duration::from_millis(250));
+            dirty = true;
+            continue;
+        }
+        #[cfg(debug_assertions)]
+        perf.mark("begin");
+        let mut acts = match how {
+            gfx::Frame::Over(_) => {
+                app.draw_scene();
+                vec![]
+            }
+            _ => {
+                let was = app.ui.live;
+                let acts = app.draw();
+                // A different area needs whole frames again before it can be drawn alone.
+                same = if app.ui.live == was { same + 1 } else { 0 };
+                acts
+            }
+        };
+        #[cfg(debug_assertions)]
+        perf.mark("draw");
+        let moving = app.ui.moving || app.ui.live.is_some();
+        moved = moving;
+        if app.ui.calm > 0.0 && !moving {
+            // Whole refreshes apart, counted from the start of this frame, in units of 100 ns.
+            let gap = (app.ui.calm / app.ui.g.period).round().max(1.0) * app.ui.g.period - last.elapsed().as_secs_f32();
+            let due = -((gap.max(0.001) * 1e7) as i64);
+            let _ = unsafe { SetWaitableTimer(scene, &due, 0, None, None, false) };
+        }
+        #[cfg(debug_assertions)]
+        let work = last.elapsed();
+        app.ui.g.end(moving);
+        #[cfg(debug_assertions)]
+        perf.frame(work, moving, app.ui.g.shown());
+        dirty = false;
+        HAND.set(app.ui.hand && app.open);
+
+        let a = app.area;
+        let rg = ((a.x * z).floor() as i32, (a.y * z).floor() as i32, ((a.x + a.w) * z).ceil() as i32, ((a.y + a.h) * z).ceil() as i32);
+        if rg != region {
+            region = rg;
+            // Windows owns the region afterwards. Clicks outside it reach whatever is behind.
+            unsafe { SetWindowRgn(hwnd, Some(CreateRectRgn(rg.0, rg.1, rg.2, rg.3)), false) };
+        }
+        // Typing needs keyboard focus; give it back afterwards.
+        let want = app.ui.focus.is_some();
+        if want != typing {
+            typing = want;
+            unsafe {
+                if want {
+                    back = Some(GetForegroundWindow()).filter(|h| *h != hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetFocus(Some(hwnd));
+                } else if let Some(h) = back.take().filter(|_| GetForegroundWindow() == hwnd) {
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+        }
+        // Opening a web view blocks for a moment: let the closing motion finish first.
+        if !moving {
+            acts.append(&mut waiting);
+        }
+        for act in acts {
+            dirty = true;
+            if moving && matches!(act, Action::Drawer { .. }) {
+                app.set_open(false);
+                waiting.push(act);
+                continue;
+            }
+            match act {
+                Action::Drag(p) => {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    shell::drag_out(hwnd, &p);
+                    app.ui.inp.down = false;
+                    app.ui.inp.released = true;
+                    app.ui.end_frame();
+                    dropping = false;
+                    hold = Instant::now();
+                }
+                Action::Drawer { tag, title, url } => {
+                    app.set_open(false);
+                    let s = z / 0.62;
+                    let (dw, dh) = if tag == "chat" { (380.0, 560.0) } else { (520.0, 680.0) };
+                    let opened = drawer::open(&tag, &title, &url, x + ww / 2, y + (56.0 * s) as i32, (dw * s) as i32, (dh * s) as i32);
+                    // Some PCs lack the Edge web view: the ordinary browser does instead.
+                    if opened.is_err() {
+                        drawer::close();
+                        let _ = app.cmd.chore.send(watch::Chore::Open(url));
+                    }
+                    app.view.drawer = drawer::current();
+                    last = Instant::now();
+                }
+                Action::CloseDrawer => {
+                    drawer::close();
+                    app.view.drawer = None;
+                }
+                Action::Share(files) => {
+                    match &app.view.share {
+                        // One is running already: offer these as well.
+                        Some(s) => s.add(files),
+                        None => {
+                            let h = hub.clone();
+                            let notify = move |got: Option<PathBuf>| {
+                                h.lock().picked.extend(got.map(|p| (Pick::Shelf, vec![p])));
+                                h.wake();
+                            };
+                            app.view.share = net::share(files, shell::downloads(), Box::new(notify));
+                        }
+                    }
+                    app.view.phone = app.view.share.is_some();
+                    app.view.share_failed = !app.view.phone;
+                }
+                Action::Pick(w) => shell::pick(hub.clone(), w),
+                Action::Open(s) => {
+                    let _ = app.cmd.chore.send(watch::Chore::Open(s));
+                }
+                Action::Screenshot => {
+                    app.set_open(false);
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    std::thread::sleep(Duration::from_millis(140));
+                    shell::keys(&[VK_LWIN, VK_SNAPSHOT]);
+                    std::thread::sleep(Duration::from_millis(700));
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    }
+                }
+                Action::Snip => {
+                    app.set_open(false);
+                    shell::keys(&[VK_LWIN, VK_SHIFT, VK_S]);
+                }
+                Action::Record => {
+                    app.set_open(false);
+                    shell::keys(&[VK_LWIN, VK_SHIFT, VK_R]);
+                }
+                Action::Copy(k) => clipboard::write(hwnd, &k),
+                Action::Layout => push(Ev::Layout),
+                Action::Autostart(on) => shell::set_autostart(on),
+                Action::Collapse => app.set_open(false),
+                Action::Quit => unsafe {
+                    drawer::close();
+                    let _ = RevokeDragDrop(hwnd);
+                    let _ = DestroyWindow(hwnd);
+                },
+            }
+        }
+        // Save a moment after the last change rather than on every keystroke.
+        if app.cfg != saved {
+            saved = app.cfg.clone();
+            changed = Some(Instant::now());
+        }
+        if changed.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) {
+            changed = None;
+            let _ = app.cmd.chore.send(watch::Chore::Save(Box::new(app.cfg.clone())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step;
+    const P: f32 = 1.0 / 165.0;
+    #[test]
+    fn motion_advances_in_whole_refreshes() {
+        assert_eq!(step(0.480, P, false), P, "idle time never leaks into an animation");
+        assert_eq!(step(P * 1.2, P, true), P);
+        assert_eq!(step(P * 0.4, P, true), P);
+        assert_eq!(step(P * 2.1, P, true), P * 2.0);
+        assert_eq!(step(P * 2.45, P, true), P * 2.45, "a changed refresh rate is followed as is");
+        assert_eq!(step(3.0, P, true), 0.05);
+    }
+}
+
+fn add_to_shelf(app: &mut App, v: Vec<PathBuf>) {
+    for p in v {
+        if !app.cfg.shelf.contains(&p) {
+            app.cfg.shelf.push(p);
+        }
+    }
+}

@@ -1,0 +1,7 @@
+/target
+/dist
+/.cargo/local.toml
+/assets/ver.h
+# Reference material, kept on the author's PC
+/*.mp4
+/*.png

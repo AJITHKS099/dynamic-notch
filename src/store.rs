@@ -1,0 +1,137 @@
+//! Settings and saved items, kept in one JSON file in the user's profile.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Site {
+    pub name: String,
+    pub url: String,
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Todo {
+    pub text: String,
+    pub done: bool,
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Snippet {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub shape: usize,
+    pub surface: usize,
+    pub progress: usize,
+    pub visualizer: usize,
+    /// Scene in the closed notch: 0 off, 1 by date, then a fixed one.
+    pub decor: usize,
+    pub size: usize,
+    pub clock24: bool,
+    pub art_backdrop: bool,
+    pub sites: Vec<Site>,
+    pub todos: Vec<Todo>,
+    pub snippets: Vec<Snippet>,
+    pub shelf: Vec<PathBuf>,
+    pub apps: Vec<PathBuf>,
+    pub city: String,
+    pub world: usize,
+    pub chat: String,
+    /// Words that follow the song: 0 off, 1 in the panel, 2 on the closed notch too.
+    pub lyrics: usize,
+    pub reminders: Vec<crate::remind::Reminder>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let site = |n: &str, u: &str| Site { name: n.into(), url: u.into() };
+        Config {
+            shape: 1,
+            surface: 0,
+            progress: 0,
+            visualizer: 0,
+            decor: 1,
+            size: 1,
+            clock24: false,
+            art_backdrop: false,
+            sites: vec![site("YT Music", "https://music.youtube.com"), site("YouTube", "https://www.youtube.com"), site("Spotify", "https://open.spotify.com")],
+            todos: vec![],
+            snippets: vec![],
+            shelf: vec![],
+            apps: vec![],
+            city: String::new(),
+            world: 0,
+            chat: String::new(),
+            lyrics: 2,
+            reminders: vec![],
+        }
+    }
+}
+
+pub fn dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // The app's first name. Kept so that nobody's settings go missing.
+    home.join(".dynamic-island")
+}
+pub fn file() -> PathBuf {
+    dir().join("config.json")
+}
+
+/// Loads settings. A file that cannot be read as settings is kept beside the new one.
+pub fn load(path: &Path) -> Config {
+    let Ok(s) = std::fs::read_to_string(path) else { return Config::default() };
+    match serde_json::from_str(&s) {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = std::fs::copy(path, path.with_extension("broken.json"));
+            Config::default()
+        }
+    }
+}
+
+/// Writes to a temporary file first, so a crash cannot leave half a config.
+pub fn save(path: &Path, c: &Config) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(c)?)?;
+    std::fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("island-test-{}-{name}", std::process::id())).join("config.json")
+    }
+
+    #[test]
+    fn round_trip() {
+        let p = temp("rt");
+        let mut c = Config::default();
+        c.todos.push(Todo { text: "Zażółć \"quotes\"".into(), done: true });
+        c.shelf.push(PathBuf::from(r"C:\a b\c.png"));
+        save(&p, &c).unwrap();
+        save(&p, &c).unwrap();
+        assert_eq!(load(&p), c);
+    }
+
+    #[test]
+    fn damaged_file_gives_defaults_and_keeps_a_backup() {
+        let p = temp("bad");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{ nope").unwrap();
+        assert_eq!(load(&p), Config::default());
+        assert_eq!(std::fs::read_to_string(p.with_extension("broken.json")).unwrap(), "{ nope");
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let c: Config = serde_json::from_str(r#"{"city":"Oslo"}"#).unwrap();
+        assert_eq!((c.city.as_str(), c.shape, c.sites.len()), ("Oslo", 1, 3));
+    }
+}
