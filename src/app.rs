@@ -73,13 +73,19 @@ impl App {
 
     /// Where a shape of this height sits: a floating island tucks closer to the edge as a slit.
     fn box_of(&self, w: f32, h: f32) -> R {
-        let y = (4.0 + 6.0 * full(h)) * loose(self.float);
+        let y = (6.0 + 6.0 * full(h)) * loose(self.float);
         r(WIN_W / 2.0 - w / 2.0, y, w, h)
     }
 
     /// Over a web browser it is always an island, which leaves the tabs in sight around it.
     fn island(&self) -> bool {
         self.cfg.shape == 0 || self.browser
+    }
+
+    /// Where it starts to feel the mouse. Over a browser the strip above it belongs to the tabs,
+    /// so a mouse pushed against the top of the screen never touches it.
+    fn brink(&self) -> f32 {
+        if self.browser { 4.0 * loose(self.float) } else { 0.0 }
     }
 
     /// Opens for someone who came to look around: never on a tab they have hidden.
@@ -525,8 +531,9 @@ impl App {
             a = a.union(&b);
             a = r(a.x - 16.0, a.y, a.w + 32.0, a.h + 16.0);
         }
-        // Up to the very edge, where a quick move of the mouse ends.
-        a = r(a.x - 17.0, 0.0, a.w + 34.0, a.y + a.h + 1.0);
+        // Up to the very edge, where a quick move of the mouse ends, unless that is a browser's.
+        let top = self.brink();
+        a = r(a.x - 17.0, top, a.w + 34.0, a.y + a.h + 1.0 - top);
         if over > 0.0 {
             a = a.union(&r(x0 + OVERLAY.x - 14.0, b.y, OVERLAY.w + 28.0, OVERLAY.y + OVERLAY.h + 20.0));
         }
@@ -571,7 +578,8 @@ impl App {
     pub fn over(&self, x: f32, y: f32) -> bool {
         let t = self.box_of(self.w.target, self.h.target);
         let b = self.box_of(self.w.x, self.h.x).union(&t);
-        let grown = r(b.x - 14.0, -5.0, b.w + 28.0, b.y + b.h + 19.0);
+        let top = if self.brink() > 0.0 { self.brink() } else { -5.0 };
+        let grown = r(b.x - 14.0, top, b.w + 28.0, b.y + b.h + 14.0 - top);
         let o = OVERLAY;
         grown.has(x, y) || (self.view.settings && r(WIN_W / 2.0 - W / 2.0 + o.x, o.y, o.w, o.h + 24.0).has(x, y))
     }
