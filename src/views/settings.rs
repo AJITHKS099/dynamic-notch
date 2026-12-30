@@ -39,7 +39,7 @@ pub fn overlay(cx: &mut Cx) {
     cx.ui.g.text("APPEARANCE", r(b.x + 20.0, y, 300.0, 24.0), St(14.0, 400, true), DIM, Al::L);
     y += 32.0;
     let c = cx.c.clone();
-    if let Some(i) = row(cx, view, &mut y, 0, "Shape", "A floating island under the top edge, or a notch that hangs from it.", &SHAPES, c.shape) {
+    if let Some(i) = row(cx, view, &mut y, 0, "Shape", "A floating island, or a notch at the top edge. Over browsers it is always an island.", &SHAPES, c.shape) {
         cx.c.shape = i;
     }
     if let Some(i) = row(cx, view, &mut y, 1, "Surface", "The notch's colour. The soft themes each bring their own accent and edge.", &SURFACES, c.surface) {
@@ -78,23 +78,35 @@ pub fn overlay(cx: &mut Cx) {
     }
     let why = cx.s.silent;
     let about = match why {
+        Some(Why::Off) if c.notices == crate::notify::CHATS => "Notifications are off in Windows, so this can say which app has a message, but not who wrote.",
         Some(Why::Blocked) => "Windows does not let this app read notifications yet. You can allow it there.",
         Some(Why::Off) => "Notifications are off in Windows itself, so none arrive. You can turn them on there.",
+        None if c.notices == crate::notify::CHATS => "Says who wrote on WhatsApp, Discord and other chat apps, during Do not disturb too. The bell silences it.",
+        None if c.notices == 0 && crate::banners::off() => "Chats only also turns on Windows notifications, with Do not disturb. Off puts both back.",
         None => "Slides new messages out of the closed notch. Quiet during Focus. Nothing is kept.",
     };
-    let opts: &[&str] = if why.is_some() { &["Off", "App name only", "Show the message", "Open Windows Settings"] } else { &["Off", "App name only", "Show the message"] };
-    if let Some(i) = row(cx, view, &mut y, 18, "Messages from other apps", about, opts, c.notices) {
-        if let Some(w) = why.filter(|_| i == 3) {
+    // Shown in another order than they are kept in, because one came later.
+    const ORDER: [usize; 4] = [0, crate::notify::CHATS, 1, 2];
+    let mut opts = vec!["Off", "Chats only", "App name", "Full message"];
+    if why.is_some() {
+        opts.push("Allow in Windows");
+    }
+    let cur = ORDER.iter().position(|o| *o == c.notices).unwrap_or(0);
+    if let Some(i) = row(cx, view, &mut y, 18, "Messages from other apps", about, &opts, cur) {
+        if let Some(w) = why.filter(|_| i == 4) {
             cx.act.push(Action::Open(w.page().into()));
         } else {
-            cx.c.notices = i;
-            let _ = cx.cmd.notify.send(i);
-            crate::log::count("messages in the notch", i as i64);
+            chat_ask::choose(cx, ORDER[i]);
         }
     }
-    if let Some(i) = row(cx, view, &mut y, 19, "Bluetooth battery", "Shows the battery level for a moment when a device connects.", &["Off", "On"], c.device_note as usize) {
+    if let Some(i) = row(cx, view, &mut y, 24, "Coding agents", "Says when Claude, Codex or Antigravity is done or needs your input.", &["Off", "On"], c.agent_note as usize) {
+        cx.c.agent_note = i == 1;
+    }
+    if let Some(i) = row(cx, view, &mut y, 19, "Headphones and Bluetooth", "Says so when they connect or disconnect, with the battery level if known.", &["Off", "On"], c.device_note as usize) {
         cx.c.device_note = i == 1;
-        let _ = cx.cmd.battery.send(i == 1);
+    }
+    if let Some(i) = row(cx, view, &mut y, 23, "Volume and brightness", "Shows the level in the closed notch, in place of Windows' own display.", &["Off", "On"], c.knob_note as usize) {
+        cx.c.knob_note = i == 1;
     }
     if let Some(i) = row(cx, view, &mut y, 11, "Clipboard history", "Kept on this PC only, encrypted for your Windows account.", &["Forget on restart", "Keep"], c.keep_clips as usize) {
         cx.c.keep_clips = i == 1;

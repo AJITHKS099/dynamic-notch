@@ -19,6 +19,32 @@ fn tint(m: Mood) -> Col {
     }
 }
 
+fn brand(k: Maker) -> Col {
+    match k {
+        Maker::Claude => CORAL,
+        Maker::Codex => hex(0x4FD1A5),
+        Maker::Antigravity => hex(0x6EA0FF),
+    }
+}
+/// The agent's sign. 1 is its size in the list.
+pub fn mark(cx: &mut Cx, k: Maker, x: f32, y: f32, z: f32) {
+    let c = brand(k);
+    match k {
+        Maker::Claude => {
+            for j in 0..6 {
+                let (s, co) = (j as f32 / 6.0 * TAU + 0.26).sin_cos();
+                cx.ui.g.line(&[(x + co * 3.0 * z, y + s * 3.0 * z), (x + co * 15.0 * z, y + s * 15.0 * z)], 3.4 * z, c);
+            }
+        }
+        Maker::Codex => cx.ui.g.icon(icons::TERMINAL, x, y, 30.0 * z, c),
+        // An arch that takes off.
+        Maker::Antigravity => {
+            let p: Vec<_> = (0..=24).map(|i| i as f32 / 12.0 - 1.0).map(|t| (x + t * 14.0 * z, y + (t.abs().powf(2.4) * 25.0 - 12.0) * z)).collect();
+            cx.ui.g.line(&p, 4.4 * z, c);
+        }
+    }
+}
+
 fn ago(ms: u64) -> String {
     match ms / 1000 {
         s @ 0..=59 => format!("{s}s"),
@@ -54,7 +80,7 @@ pub fn draw(cx: &mut Cx) {
         cx.card(b);
         cx.ui.g.icon(icons::TERMINAL, b.cx(), b.cy() - 34.0, 40.0, DIM);
         cx.ui.g.text("No agents running", r(b.x, b.cy() + 2.0, b.w, 32.0), T21M, FG, Al::C);
-        cx.ui.g.text("Start Claude Code or Codex and it shows up here", r(b.x, b.cy() + 32.0, b.w, 30.0), T20, DIM, Al::C);
+        cx.ui.g.text("Start Claude Code, Codex or Antigravity and it shows up here", r(b.x, b.cy() + 32.0, b.w, 30.0), T20, DIM, Al::C);
         return;
     }
     if count(Mood::Done) > 0 {
@@ -87,7 +113,7 @@ fn row(cx: &mut Cx, i: usize, a: &Agent, b: R, area: R, now: u64) {
     let h = cx.ui.hit(("agent", i), if on_screen { b } else { r(0.0, 0.0, 0.0, 0.0) });
     let bg = cx.ui.th.bg;
     let card = cx.ui.th.card;
-    let brand = if a.kind == Maker::Claude { CORAL } else { hex(0x4FD1A5) };
+    let brand = brand(a.kind);
     cx.ui.g.rect(b, 18.0, card.a(0.75).mix(FG, 0.05 * h.t));
     if a.mood == Mood::Needs {
         cx.ui.g.rect(b, 18.0, AMBER.a(0.07));
@@ -96,14 +122,7 @@ fn row(cx: &mut Cx, i: usize, a: &Agent, b: R, area: R, now: u64) {
     // The agent's mark, framed in the colour of its state.
     let k = r(b.x + 8.0, b.y + 7.0, 64.0, 64.0);
     cx.ui.g.rect(k, 15.0, brand.a(0.1));
-    if a.kind == Maker::Claude {
-        for j in 0..6 {
-            let (s, c) = (j as f32 / 6.0 * TAU + 0.26).sin_cos();
-            cx.ui.g.line(&[(k.cx() + c * 3.0, k.cy() + s * 3.0), (k.cx() + c * 15.0, k.cy() + s * 15.0)], 3.4, brand);
-        }
-    } else {
-        cx.ui.g.icon(icons::TERMINAL, k.cx(), k.cy(), 30.0, brand);
-    }
+    mark(cx, a.kind, k.cx(), k.cy(), 1.0);
     if a.mood == Mood::Works {
         cx.ui.g.stroke(k.inset(1.25), 15.0, 2.5, brand.a(0.18));
         // A bright stretch runs around the frame.

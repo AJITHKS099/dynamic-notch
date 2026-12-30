@@ -4,6 +4,8 @@ use super::*;
 use crate::notify::{Face, Notice};
 
 pub const HEIGHT: f32 = 84.0;
+/// Width of the notch while it shows a level.
+pub const KNOB_W: f32 = 400.0;
 const TEXT: f32 = 84.0;
 const RING: f32 = 96.0;
 
@@ -12,6 +14,33 @@ fn level(n: &Notice) -> Option<u8> {
         Face::Device(_, l) => l,
         _ => None,
     }
+}
+
+/// The level now, 0 to 1, and whether the sound is off.
+pub fn knob(s: &Shared, k: Knob) -> (f32, bool) {
+    match k {
+        Knob::Volume => (s.audio.volume, s.audio.muted),
+        Knob::Brightness => (s.sys.brightness.unwrap_or(0.0), false),
+    }
+}
+
+/// Volume or brightness while it changes: what it is, how much, and the number. `v` glides after the real level.
+pub fn level_bar(cx: &mut Cx, k: Knob, v: f32) {
+    let (now, off) = knob(cx.s, k);
+    let (cy, c) = (IDLE_H / 2.0, if off { DIM } else { FG });
+    let icon = match k {
+        Knob::Brightness => icons::SUN,
+        Knob::Volume if off || now < 0.005 => icons::VOLUME_OFF,
+        Knob::Volume => icons::VOLUME,
+    };
+    cx.ui.g.icon(icon, 40.0, cy, 26.0, c);
+    let b = r(68.0, cy - 4.0, KNOB_W - 68.0 - 92.0, 8.0);
+    cx.ui.g.rect(b, 4.0, FG.a(0.18));
+    if v > 0.004 {
+        cx.ui.g.rect(r(b.x, b.y, (b.w * v.min(1.0)).max(8.0), b.h), 4.0, c);
+    }
+    let s = if off { "Muted".to_string() } else { format!("{:.0}%", now * 100.0) };
+    cx.ui.g.text(&s, r(KNOB_W - 88.0, 0.0, 64.0, IDLE_H), St(20.0, 600, false), c, Al::R);
 }
 
 /// As wide as its words need, within reason.
@@ -24,12 +53,19 @@ pub fn draw(cx: &mut Cx, n: &Notice, w: f32) {
     let cy = HEIGHT / 2.0;
     let pic = r(18.0, cy - 25.0, 50.0, 50.0);
     match &n.face {
+        Face::Agent(k) => {
+            cx.ui.g.rect(pic, 15.0, FG.a(0.08));
+            agents::mark(cx, *k, pic.cx(), pic.cy(), 0.86);
+        }
         Face::App(Some(i)) => cx.ui.g.image(i, pic.inset(3.0), 10.0, 1.0),
         f => {
             let (icon, c) = match f {
+                // Gone: the picture stays, the colour goes too.
+                Face::Device(k, _) if n.text == "Disconnected" => (nearby::icon(*k), DIM),
                 Face::Device(k, _) => (nearby::icon(*k), BLUE.mix(FG, 0.35)),
                 Face::App(_) => (icons::BELL, FG),
                 Face::Own => (icons::CHECK, GREEN),
+                Face::Agent(_) => (icons::TERMINAL, FG),
             };
             cx.ui.g.rect(pic, 15.0, c.a(0.16));
             cx.ui.g.icon(icon, pic.cx(), pic.cy(), 26.0, c);

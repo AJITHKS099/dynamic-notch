@@ -105,9 +105,9 @@ const D: R = r(383.0, 201.0, 337.0, 134.0);
 
 pub fn draw(cx: &mut Cx) {
     if cx.v.page == 0 {
-        time(cx);
+        in_own_colours(cx, time);
         todo(cx);
-        weather(cx);
+        in_own_colours(cx, weather);
         battery(cx);
     } else if cx.v.page == 1 {
         stats(cx);
@@ -126,6 +126,13 @@ pub fn draw(cx: &mut Cx) {
     if h.clicked {
         cx.v.page = (cx.v.page + 1) % 3;
     }
+}
+
+/// The living pictures and the words on them look the same in white mode.
+fn in_own_colours(cx: &mut Cx, draw: fn(&mut Cx)) {
+    let was = std::mem::replace(&mut cx.ui.g.light, false);
+    draw(cx);
+    cx.ui.g.light = was;
 }
 
 fn time(cx: &mut Cx) {
@@ -348,17 +355,18 @@ fn fan_row(cx: &mut Cx, f: crate::fans::Fans) {
         Some(n) => format!("{n} rpm"),
         None => String::new(),
     };
-    cx.ui.g.text("Fans", r(52.0, 258.0, 60.0, 28.0), T21, FG, Al::L);
-    cx.ui.g.text(&note, r(165.0, 258.0, 180.0, 28.0), if failed { T19 } else { M20 }, if failed { RED } else { FG }, Al::R);
+    cx.ui.g.text("Fans", r(52.0, 247.0, 60.0, 28.0), T21, FG, Al::L);
+    cx.ui.g.text(&note, r(165.0, 247.0, 180.0, 28.0), if failed { T19 } else { M20 }, if failed { RED } else { FG }, Al::R);
     let modes = f.maker.modes();
     let w = 293.0 / modes.len() as f32;
-    cx.ui.g.rect(r(52.0, 290.0, 293.0, 34.0), 17.0, FG.a(0.09));
+    cx.ui.g.rect(r(52.0, 276.0, 293.0, 32.0), 16.0, FG.a(0.09));
+    cx.ui.g.text("Experimental. May not work on every laptop.", r(52.0, 310.0, 293.0, 20.0), St(14.5, 400, false), DIM, Al::L);
     for (i, name) in modes.iter().enumerate() {
-        let b = r(52.0 + w * i as f32, 290.0, w, 34.0);
+        let b = r(52.0 + w * i as f32, 276.0, w, 32.0);
         let h = cx.ui.hit(("fan", i), b);
         let on = f.mode == Some(i);
         if on || h.t > 0.0 {
-            cx.ui.g.rect(b.inset(3.0), 14.0, if on { FG } else { FG.a(0.12 * h.t) });
+            cx.ui.g.rect(b.inset(3.0), 13.0, if on { FG } else { FG.a(0.12 * h.t) });
         }
         cx.ui.g.text(name, b, St(17.0, 500, false), if on { DARK } else { DIM.mix(FG, h.t) }, Al::C);
         if h.clicked && !f.busy {

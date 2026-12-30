@@ -155,9 +155,12 @@ fn content(cx: &mut Cx, k: &Kind, b: R) {
             cx.ui.g.text(&chars(s), foot, T20, FG.a(0.9), Al::L);
         }
         Kind::Colour(s, c) => {
+            // A copied colour is shown as it is, in white mode too.
+            let was = std::mem::replace(&mut cx.ui.g.light, false);
             cx.ui.g.rect(r(b.x, b.y + 41.0, b.w, 164.0), 0.0, *c);
             let light = 0.3 * c.0 + 0.59 * c.1 + 0.11 * c.2 > 0.6;
             cx.ui.g.text(s, r(b.x + 18.0, b.y + 164.0, 170.0, 32.0), M20, if light { DARK } else { FG }, Al::L);
+            cx.ui.g.light = was;
             cx.ui.g.text(&chars(s), foot, T20, FG.a(0.9), Al::L);
         }
         Kind::Path(s) => {

@@ -38,6 +38,17 @@ impl Col {
         let m = |a: f32, b: f32| a + (b - a) * t;
         Col(m(self.0, o.0), m(self.1, o.1), m(self.2, o.2), m(self.3, o.3))
     }
+    /// The same colour for a white background: dark and light change places, the hue stays, and what would be too
+    /// pale to read there is deepened.
+    pub fn light(self) -> Col {
+        let (hi, lo) = (self.0.max(self.1).max(self.2), self.0.min(self.1).min(self.2));
+        let s = 1.0 - hi - lo;
+        let c = Col(self.0 + s, self.1 + s, self.2 + s, self.3);
+        let luma = 0.21 * c.0 + 0.72 * c.1 + 0.07 * c.2;
+        // Only real colours: greys and faint tints are as they should be.
+        let k = 1.0 - (1.0 - (0.42 / luma.max(0.01)).min(1.0)) * crate::anim::smooth(0.35, 0.6, hi - lo);
+        Col(c.0 * k, c.1 * k, c.2 * k, c.3)
+    }
     fn d2d(self) -> D2D1_COLOR_F {
         D2D1_COLOR_F { r: self.0, g: self.1, b: self.2, a: self.3 }
     }
@@ -297,6 +308,8 @@ pub struct Gfx {
     clipped: bool,
     /// Seconds between screen refreshes.
     pub period: f32,
+    /// White mode: every colour is drawn as its light counterpart. Pictures stay as they are.
+    pub light: bool,
     /// Set while the shape moves: text then glides instead of snapping to whole pixels.
     pub glide: bool,
     /// How many refreshes of the screen each frame stays, while things move.
@@ -381,7 +394,7 @@ impl Gfx {
             let f0: &ID2D1Factory = &factory;
             let round = f0.CreateStrokeStyle(&base, None)?;
             let dash = f0.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_CUSTOM, ..base }, Some(&[3.5, 4.0]))?;
-            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), glide: false, layouts: HashMap::new() })
+            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), light: false, glide: false, layouts: HashMap::new() })
         }
     }
 
@@ -591,8 +604,11 @@ impl Gfx {
         self.away(r(f.0, f.1, f.2 - f.0, f.3 - f.1))
     }
 
+    fn tone(&self, c: Col) -> Col {
+        if self.light { c.light() } else { c }
+    }
     fn solid(&self, c: Col) -> &ID2D1SolidColorBrush {
-        unsafe { self.dev.brush.SetColor(&c.d2d()) }
+        unsafe { self.dev.brush.SetColor(&self.tone(c).d2d()) }
         &self.dev.brush
     }
 
@@ -657,7 +673,7 @@ impl Gfx {
 
     fn gradient_brush(&self, from: (f32, f32), to: (f32, f32), stops: &[(f32, Col)]) -> Result<ID2D1LinearGradientBrush> {
         unsafe {
-            let st: Vec<_> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: c.d2d() }).collect();
+            let st: Vec<_> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: self.tone(*c).d2d() }).collect();
             let rt: &ID2D1RenderTarget = &self.dev.ctx;
             let col = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
             let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: from.0, Y: from.1 }, endPoint: Vector2 { X: to.0, Y: to.1 } };
@@ -853,6 +869,7 @@ impl Gfx {
         if self.away(r(cx - size / 2.0, cy - size / 2.0, size, size)) {
             return;
         }
+        let c = self.tone(c);
         let Some(d) = self.icon_doc(body, c, w, fill) else { return };
         let z = size / 24.0;
         self.push(Matrix3x2::scale(z, z) * Matrix3x2::translation(cx - size / 2.0, cy - size / 2.0));
@@ -950,8 +967,8 @@ impl Gfx {
     }
 
     /// Outline of the island. `flare` is the outward curve where a notch meets the screen edge;
-    /// zero gives a floating rounded shape.
-    pub fn island(&self, b: R, rad: f32, flare: f32) -> Result<ID2D1PathGeometry1> {
+    /// without one the upper corners are rounded by `top`.
+    pub fn island(&self, b: R, rad: f32, flare: f32, top: f32) -> Result<ID2D1PathGeometry1> {
         unsafe {
             let g = self.factory.CreatePathGeometry()?;
             let s = g.Open()?;
@@ -961,14 +978,16 @@ impl Gfx {
             let rad = rad.min(b.w / 2.0).min(if flare > 0.0 { b.h - flare } else { b.h / 2.0 }).max(0.0);
             // Control points slightly past a circle give the soft, continuous corner.
             let k = rad * 0.36;
+            let top = top.min(rad);
+            let kt = top * 0.36;
             if flare > 0.0 {
                 let e = flare * 0.4;
                 s.BeginFigure(v(l - flare, t), D2D1_FIGURE_BEGIN_FILLED);
                 s.AddBezier(&bz(v(l - e, t), v(l, t + e), v(l, t + flare)));
                 s.AddLine(v(l, bt - rad));
             } else {
-                s.BeginFigure(v(l + rad, t), D2D1_FIGURE_BEGIN_FILLED);
-                s.AddBezier(&bz(v(l + k, t), v(l, t + k), v(l, t + rad)));
+                s.BeginFigure(v(l + top, t), D2D1_FIGURE_BEGIN_FILLED);
+                s.AddBezier(&bz(v(l + kt, t), v(l, t + kt), v(l, t + top)));
                 s.AddLine(v(l, bt - rad));
             }
             s.AddBezier(&bz(v(l, bt - k), v(l + k, bt), v(l + rad, bt)));
@@ -979,8 +998,8 @@ impl Gfx {
                 s.AddLine(v(rt, t + flare));
                 s.AddBezier(&bz(v(rt, t + e), v(rt + e, t), v(rt + flare, t)));
             } else {
-                s.AddLine(v(rt, t + rad));
-                s.AddBezier(&bz(v(rt, t + k), v(rt - k, t), v(rt - rad, t)));
+                s.AddLine(v(rt, t + top));
+                s.AddBezier(&bz(v(rt, t + kt), v(rt - kt, t), v(rt - top, t)));
             }
             s.EndFigure(D2D1_FIGURE_END_CLOSED);
             s.Close()?;

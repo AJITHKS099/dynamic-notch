@@ -12,7 +12,7 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 |---|---|
 | Music | What is playing in any app, with controls, seek bar, visualizer and synced lyrics |
 | Web | Your favourite sites, one click away in your own browser |
-| AI agents | Claude Code and Codex sessions: which need you, which are working, which are done |
+| AI agents | Claude Code, Codex and Antigravity tasks: which need you, which are working, which are done. The closed notch says when one finishes or needs your input |
 | Shelf | Park files by dropping them or with Browse, drag them out again, send them to a phone or receive from one by QR code |
 | Microphone and camera | White when apps may use them, green while one does, red when muted or blocked |
 | Clipboard | History of text, links, pictures and files, plus saved snippets |
@@ -21,6 +21,8 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 | Festive scenes | Small scenes beside the clock on the festivals of nearly 200 countries. The country follows your weather city, or pick one in Settings |
 | Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, black and white screen and power mode |
 | Launcher | Screenshot, snip, record and your own app buttons |
+| Volume and brightness | The closed notch shows the level while you change it, even from the slit. Windows' own display stays out of the way meanwhile |
+| Devices | A word when headphones or a Bluetooth device connect or disconnect, with the battery level if known |
 | Calls | Microphone and speaker levels, camera check, mute everywhere with Ctrl+Alt+M, and a switch that turns the camera off for every app |
 
 ![The other tabs](docs/images/tabs.png)
@@ -44,20 +46,22 @@ It updates itself: once a day it looks for a new version, and installs it while 
 - **Reminders** are typed in plain words, such as "call mum at 6 pm", "stretch in 20 min" or "stand-up every weekday at 9:30 am". They are in the Widgets tab: press the round middle button twice.
 - **OBS timer:** in OBS, turn on Tools > WebSocket Server Settings > Enable WebSocket server. The port and password are read from OBS's own settings on the same PC.
 - **PC stats** need no other program: processor, graphics and memory use come from Windows. Temperatures show where the PC shares them. The processor's comes from the mainboard's heat sensor, so it is approximate. If the Argus task manager is installed and open, its more exact values are used.
-- **Fans:** the PC stats page can switch the fan mode where the PC offers a way: Acer Predator and Nitro, ASUS, Lenovo Legion, HP Omen and Victus, or the PredatorRS service. Windows may ask for permission at each change. Only the PredatorRS way has been tried on a real PC so far. Other PCs do not show the switch.
+- **Fans:** the PC stats page can switch the fan mode where the PC offers a way: Acer Predator and Nitro, ASUS, Lenovo Legion, HP Omen and Victus, or the PredatorRS service. Windows may ask for permission at each change. Only the PredatorRS way has been tried on a real PC so far. Other PCs do not show the switch. It is experimental and may not work on every laptop.
 - **Drag onto a website or app:** pull a file from the shelf, or copied files and pictures from the clipboard tab, and drop them where they should go. The notch closes by itself on the way. A copied picture is written to the temporary folder as a PNG for this, and removed after an hour.
 - **Zip:** the box button on the shelf packs everything there into one ZIP file in Downloads.
-- **Over a web browser** the slit lets clicks through to the tabs, and opens after the mouse has rested on it for two seconds.
+- **Over a web browser** the notch comes off the screen's edge and becomes a floating island. It opens the same way as everywhere else.
 - **Frame rate and moving scenes** are in Settings. Scenes stand still when Windows' animation effects are off or the battery is low, unless you choose "Always move".
 - **Tabs:** in Settings, click a tab to hide or show it and drag it to another place.
-- **Messages from other apps** can slide out of the closed notch. This is off until you switch it on in Settings, where you can also choose to show only the app's name. Click one to open its app, right-click to put it away. They stay quiet during Focus, and Windows still shows its own.
+- **Messages from other apps** can slide out of the closed notch, such as "Anna sent you a message on WhatsApp". The notch asks once whether you want this, and Settings can change it: chats only, only the app's name, or the full message. Click one to open its app, right-click to put it away.
+- **What a yes changes in Windows:** apps can only pass messages on while Windows' notifications are on. If yours are off, the notch switches them on together with Do Not Disturb, so Windows' own banners stay away. If yours are on already, nothing in Windows changes. Switching this off in Settings, or removing the app, puts Windows back.
+- **The bell** at the top right of the open notch silences messages and agent news.
 - **Bluetooth battery:** when a headset, mouse or keyboard connects, the notch shows its battery level, if the device tells Windows. The Bluetooth list shows it too.
 - **Quit, or start with Windows:** gear icon, then scroll down.
 - **Memory:** about 15 MB when closed and idle, measured on one PC. It rises while in use.
 
 ## Privacy
 
-There is no account and no tracking. These are the only things that leave the PC:
+There is no account and no tracking. Chat messages and the state of your coding agents are read on this PC only; they are neither kept nor sent. These are the only things that leave the PC:
 
 - **Lyrics:** the title and artist of what is playing go to [lrclib.net](https://lrclib.net), including videos in a browser. Turn this off on the Music tab or in Settings.
 - **Weather:** the city you type and its coordinates go to [Open-Meteo](https://open-meteo.com). Nothing is sent until you enter one.

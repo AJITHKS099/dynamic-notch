@@ -377,6 +377,8 @@ mod tests {
     #[test]
     fn copies_never_replace() {
         let d = std::env::temp_dir().join(format!("island-copy-{}", std::process::id()));
+        // Left by an earlier run with the same number.
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let f = Path::new(r"C:\x\a.b.png");
         assert_eq!(free_name(&d, f), d.join("a.b.png"));

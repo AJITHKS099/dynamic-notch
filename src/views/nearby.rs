@@ -12,8 +12,6 @@ fn mark(id: &str) -> usize {
 }
 pub fn icon(w: What) -> &'static str {
     match w {
-        What::Net(0) => icons::WIFI_0,
-        What::Net(1) => icons::WIFI_1,
         What::Net(_) => icons::WIFI,
         What::Audio => icons::HEADPHONES,
         What::Mouse => icons::MOUSE,
@@ -141,7 +139,11 @@ fn row(cx: &mut Cx, f: &Found, near: &Nearby, radio: Radio, y: f32, big: bool) {
     if matches!(f.what, What::Net(0 | 1)) {
         cx.ui.g.icon(icons::WIFI, b.x + 28.0, b.cy(), 24.0, FG.a(0.25));
     }
-    cx.ui.g.icon(icon(f.what), b.x + 28.0, b.cy(), 24.0, if f.on { BLUE.mix(FG, 0.35) } else { FG });
+    let c = if f.on { BLUE.mix(FG, 0.35) } else { FG };
+    match f.what {
+        What::Net(n) => super::wifi(cx, b.x + 28.0, b.cy(), 24.0, n + 1, c),
+        w => cx.ui.g.icon(icon(w), b.x + 28.0, b.cy(), 24.0, c),
+    }
     let note = near.note.as_ref().filter(|x| x.0 == f.id);
     let full = f.battery.map(|p| format!("Battery {p}%"));
     let (say, col) = match (busy, note) {

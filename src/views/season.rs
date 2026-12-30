@@ -34,6 +34,11 @@ fn motion_allowed() -> bool {
     on.as_bool()
 }
 
+/// Does a scene play in the closed notch today?
+pub fn any(s: &Shared, c: &Config) -> bool {
+    chosen(c.decor, s.fest.now).is_some()
+}
+
 pub fn season(cx: &mut Cx, b: R) {
     let Some(s) = chosen(cx.c.decor, cx.s.fest.now).filter(|_| b.w > 50.0) else { return };
     let still = still(cx).is_some();

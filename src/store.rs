@@ -69,7 +69,17 @@ pub struct Config {
     pub auto_update: bool,
     /// Messages from other apps in the notch: 0 off, 1 only which app, 2 the message too.
     pub notices: usize,
-    /// Say so when a Bluetooth device connects, with its battery.
+    /// The question about chat messages was answered.
+    pub chats_asked: bool,
+    /// What was changed in Windows for them: notifications on, Do Not Disturb on.
+    pub banners: (bool, bool),
+    /// Show volume and brightness in the closed notch while they change.
+    pub knob_note: bool,
+    /// Says when a coding agent is done or needs an answer.
+    pub agent_note: bool,
+    /// Nothing slides out by itself, except the volume and brightness.
+    pub quiet: bool,
+    /// Say so when headphones or a Bluetooth device connect or disconnect.
     pub device_note: bool,
     /// Tabs in the person's own order; any not named follow in the usual one.
     pub tab_order: Vec<String>,
@@ -119,6 +129,11 @@ impl Default for Config {
             send: None,
             auto_update: true,
             notices: 0,
+            chats_asked: false,
+            banners: (false, false),
+            knob_note: true,
+            agent_note: true,
+            quiet: false,
             device_note: true,
             tab_order: vec![],
             tab_hidden: vec![],

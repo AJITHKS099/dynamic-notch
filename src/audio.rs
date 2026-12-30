@@ -2,14 +2,15 @@
 
 use crate::state::*;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::{Result, w};
+use windows::core::{implement, w, Result, GUID, PCWSTR};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::StructuredStorage::{PropVariantToStringAlloc, PropVariantToUInt32};
 use windows::Win32::System::Com::*;
 
 pub const N: usize = 1024;
@@ -121,6 +122,102 @@ struct Side {
     meter: IAudioMeterInformation,
 }
 
+/// Windows' word that the volume was changed, by keys, an app or a headset.
+#[implement(IAudioEndpointVolumeCallback)]
+struct Ear(Sender<AudioCmd>);
+impl IAudioEndpointVolumeCallback_Impl for Ear_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        let _ = self.0.send(AudioCmd::Turned);
+        Ok(())
+    }
+}
+/// Keeps listening to one output for as long as it lives.
+struct Heard {
+    id: String,
+    vol: IAudioEndpointVolume,
+    ear: IAudioEndpointVolumeCallback,
+}
+impl Heard {
+    fn new(o: &Side, tx: &Sender<AudioCmd>) -> Heard {
+        let ear: IAudioEndpointVolumeCallback = Ear(tx.clone()).into();
+        let _ = unsafe { o.vol.RegisterControlChangeNotify(&ear) };
+        Heard { id: o.id.clone(), vol: o.vol.clone(), ear }
+    }
+}
+impl Drop for Heard {
+    fn drop(&mut self) {
+        let _ = unsafe { self.vol.UnregisterControlChangeNotify(&self.ear) };
+    }
+}
+
+/// Windows' word that a sound device came or went.
+#[implement(IMMNotificationClient)]
+struct Plugs(Sender<AudioCmd>);
+impl Plugs_Impl {
+    fn say(&self) -> Result<()> {
+        let _ = self.0.send(AudioCmd::Plugs);
+        Ok(())
+    }
+}
+impl IMMNotificationClient_Impl for Plugs_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.say()
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        self.say()
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        self.say()
+    }
+    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
+        self.say()
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+const FORM: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e), pid: 0 };
+const MAKER: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
+
+/// What to call something plugged in, from Windows' name, its form and what it hangs on. None for anything
+/// that is not worth a word: built-in speakers, monitors, and Bluetooth, which speaks for itself.
+fn plug(name: &str, form: u32, on: &str) -> Option<String> {
+    let usb = on.eq_ignore_ascii_case("USB");
+    let worn = form == Headphones.0 as u32 || form == Headset.0 as u32;
+    if on.to_uppercase().starts_with("BTH") || !(usb || worn) {
+        return None;
+    }
+    // "Headphones (Realtek Audio)": the maker's name says more only when it is the headset's own.
+    let (kind, maker) = name.split_once(" (").map_or((name, ""), |(k, m)| (k, m.strip_suffix(')').unwrap_or(m)));
+    Some(if usb && !maker.is_empty() { maker } else { kind }.trim().to_string()).filter(|s| !s.is_empty())
+}
+/// Everything plugged in now: id and name.
+unsafe fn plugs(en: &IMMDeviceEnumerator) -> Result<Vec<(String, String)>> {
+    let all = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+    let mut out = vec![];
+    for i in 0..all.GetCount()? {
+        let one = || -> Result<Option<(String, String)>> {
+            let d = all.Item(i)?;
+            let s = d.OpenPropertyStore(STGM_READ)?;
+            let text = |k| -> Result<String> {
+                let p = PropVariantToStringAlloc(&s.GetValue(k)?)?;
+                let t = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as _));
+                Ok(t)
+            };
+            let form = PropVariantToUInt32(&s.GetValue(&FORM)?).unwrap_or(0);
+            let Some(name) = plug(&text(&PKEY_Device_FriendlyName)?, form, &text(&MAKER).unwrap_or_default()) else { return Ok(None) };
+            let p = d.GetId()?;
+            let id = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as _));
+            Ok(Some((id, name)))
+        };
+        out.extend(one().ok().flatten());
+    }
+    Ok(out)
+}
+
 unsafe fn side(en: &IMMDeviceEnumerator, flow: EDataFlow, old: Option<Side>) -> Option<Side> {
     let dev = en.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
     let idp = dev.GetId().ok()?;
@@ -151,7 +248,7 @@ unsafe fn listen(dev: &IMMDevice) -> Result<IAudioClient> {
     Ok(c)
 }
 
-pub fn run(hub: Arc<Hub>, rx: Receiver<AudioCmd>) {
+pub fn run(hub: Arc<Hub>, tx: Sender<AudioCmd>, rx: Receiver<AudioCmd>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
@@ -160,7 +257,17 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<AudioCmd>) {
         let mut lb: Option<(String, Loopback)> = None;
         let mut mic_on: Option<(String, IAudioClient)> = None;
         let mut failed = Instant::now() - Duration::from_secs(9);
+        let watch: IMMNotificationClient = Plugs(tx.clone()).into();
+        let _ = en.RegisterEndpointNotificationCallback(&watch);
+        let mut there = plugs(&en).unwrap_or_default();
+        // Drivers come and go in several steps, so it looks once they have settled.
+        let mut settle: Option<Instant> = None;
+        let mut heard: Option<Heard> = None;
+        // The volume last heard of, and until when a change comes from switching devices and not from a person.
+        let mut known = (0.0, false);
+        let mut own = Instant::now();
         loop {
+            let mut turned = false;
             let busy = lb.is_some() || mic_on.is_some();
             // Opening the notch asks at once, so while it is closed this can take its time.
             let wants = &hub.wants;
@@ -173,11 +280,17 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<AudioCmd>) {
             } else {
                 500
             };
+            let ms = settle.map_or(ms, |t| ms.min(t.saturating_duration_since(Instant::now()).as_millis() as u64 + 1));
             match rx.recv_timeout(Duration::from_millis(ms)) {
                 Ok(c) => {
                     let null = std::ptr::null();
                     match c {
                         AudioCmd::Look => {}
+                        AudioCmd::Turned => turned = true,
+                        AudioCmd::Plugs => {
+                            settle = Some(Instant::now() + Duration::from_millis(450));
+                            look = Instant::now() - Duration::from_secs(9);
+                        }
                         AudioCmd::Volume(v) => {
                             if let Some(o) = &out {
                                 let _ = o.vol.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), null);
@@ -215,6 +328,21 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<AudioCmd>) {
                 look = Instant::now();
                 out = side(&en, eRender, out);
                 mic = side(&en, eCapture, mic);
+                if out.as_ref().map(|o| &o.id) != heard.as_ref().map(|h| &h.id) {
+                    heard = out.as_ref().map(|o| Heard::new(o, &tx));
+                    own = Instant::now() + Duration::from_millis(2500);
+                }
+            }
+            if settle.is_some_and(|t| t <= Instant::now()) {
+                settle = None;
+                if let Ok(now) = plugs(&en) {
+                    let say = |name: &str, text: &str| {
+                        crate::notify::tell(&hub, crate::notify::Notice { face: crate::notify::Face::Device(crate::near::What::Audio, None), title: crate::notify::tidy(name), text: text.into(), open: None, at: Instant::now() });
+                    };
+                    there.iter().filter(|t| !now.iter().any(|n| n.0 == t.0)).for_each(|t| say(&t.1, "Disconnected"));
+                    now.iter().filter(|n| !there.iter().any(|t| n.0 == t.0)).for_each(|n| say(&n.1, "Connected"));
+                    there = now;
+                }
             }
             let mut a = Audio::default();
             if let Some(o) = &out {
@@ -222,6 +350,17 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<AudioCmd>) {
                 a.muted = o.vol.GetMute().is_ok_and(|b| b.as_bool());
                 a.out_level = o.meter.GetPeakValue().unwrap_or(0.0);
                 a.out_name = o.name.clone();
+            }
+            if Instant::now() < own {
+                known = (a.volume, a.muted);
+                turned = false;
+            }
+            if turned {
+                crate::osd::touched(Knob::Volume);
+            }
+            if turned && known != (a.volume, a.muted) {
+                known = (a.volume, a.muted);
+                hub.lock().knob = Some(Knob::Volume);
             }
             let want = hub.wants.spectrum.load(Relaxed);
             let oid = out.as_ref().map(|o| o.id.as_str()).unwrap_or("");
@@ -282,6 +421,45 @@ mod tests {
 
     fn tone(hz: f32) -> [f32; N] {
         std::array::from_fn(|i| 0.5 * (std::f32::consts::TAU * hz * i as f32 / 48000.0).sin())
+    }
+
+    #[test]
+    #[ignore = "moves this PC's volume by two percent"]
+    fn live_a_change_from_outside_is_shown() {
+        let hub = Hub::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h, t) = (hub.clone(), tx.clone());
+        std::thread::spawn(move || run(h, t, rx));
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            println!("plugged in now: {}", plugs(&en).unwrap().len());
+            let v: IAudioEndpointVolume = en.GetDefaultAudioEndpoint(eRender, eConsole).unwrap().Activate(CLSCTX_ALL, None).unwrap();
+            let was = v.GetMasterVolumeLevelScalar().unwrap();
+            std::thread::sleep(Duration::from_millis(3200));
+            assert_eq!(hub.lock().knob.take(), None, "nobody has touched it yet");
+            let t = Instant::now();
+            v.SetMasterVolumeLevelScalar(if was > 0.5 { was - 0.02 } else { was + 0.02 }, std::ptr::null()).unwrap();
+            while hub.lock().knob.is_none() && t.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let took = t.elapsed();
+            v.SetMasterVolumeLevelScalar(was, std::ptr::null()).unwrap();
+            println!("heard after {took:?}");
+            assert_eq!(hub.lock().knob, Some(Knob::Volume));
+            assert!(took < Duration::from_millis(200));
+        }
+    }
+
+    #[test]
+    fn only_things_plugged_in_get_a_word() {
+        let (h, s) = (Headphones.0 as u32, Speakers.0 as u32);
+        assert_eq!(plug("Headphones (Realtek(R) Audio)", h, "INTELAUDIO").as_deref(), Some("Headphones"));
+        assert_eq!(plug("Speakers (Cloud II (2nd))", s, "USB").as_deref(), Some("Cloud II (2nd)"));
+        assert_eq!(plug("Headset", Headset.0 as u32, "HDAUDIO").as_deref(), Some("Headset"));
+        assert_eq!(plug("Speakers (Realtek(R) Audio)", s, "INTELAUDIO"), None);
+        assert_eq!(plug("Headphones (Buds)", h, "BTHENUM"), None, "Bluetooth tells its battery too");
+        assert_eq!(plug("LG (NVIDIA High Definition Audio)", DigitalAudioDisplayDevice.0 as u32, "HDAUDIO"), None);
     }
 
     #[test]

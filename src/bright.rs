@@ -4,7 +4,7 @@
 //! a second and the screen visibly jumps back. So a slider sets its value once, when it is let go.
 
 use crate::state::*;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{w, BOOL};
@@ -12,7 +12,10 @@ use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::SystemServices::GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS;
 use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 
 const LEVELS: u32 = 0x230494;
 const QUERY: u32 = 0x230498;
@@ -112,8 +115,30 @@ pub enum Want {
     Level(f32, bool),
     /// The power plan is about to change. Windows then rescales the brightness, so guard this level for a while.
     Hold(f32),
+    /// Windows says the level was changed, by the keys or in its settings.
+    Turned,
 }
 use Want::*;
+
+static TOLD: std::sync::OnceLock<Sender<Want>> = std::sync::OnceLock::new();
+unsafe extern "system" fn told(_: *const std::ffi::c_void, _: u32, _: *const std::ffi::c_void) -> u32 {
+    if let Some(t) = TOLD.get() {
+        let _ = t.send(Turned);
+    }
+    0
+}
+/// Asks to be told about changes. This is the level people choose, so a light sensor does not count.
+fn listen(tx: Sender<Want>) {
+    let _ = TOLD.set(tx);
+    let p = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(told), Context: std::ptr::null_mut() };
+    let mut h = std::ptr::null_mut();
+    let _ = unsafe { PowerSettingRegisterNotification(&GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS, DEVICE_NOTIFY_CALLBACK, HANDLE(&raw const p as _), &mut h) };
+}
+fn plugged() -> u8 {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    let _ = unsafe { GetSystemPowerStatus(&mut s) };
+    s.ACLineStatus
+}
 
 /// The newest value once it is final: at once when a slider was let go, or when a wheel has come to rest.
 fn settle(rx: &Receiver<Want>, mut v: f32, mut last: bool, free: Instant) -> f32 {
@@ -121,7 +146,7 @@ fn settle(rx: &Receiver<Want>, mut v: f32, mut last: bool, free: Instant) -> f32
         let rest = free.saturating_duration_since(Instant::now()).max(if last { Duration::ZERO } else { Duration::from_millis(130) });
         match rx.recv_timeout(rest) {
             Ok(Level(n, l)) => (v, last) = (n, l),
-            Ok(Hold(_)) => {}
+            Ok(Hold(_) | Turned) => {}
             Err(_) => return v,
         }
     }
@@ -133,8 +158,9 @@ impl Panel {
         let end = Instant::now() + Duration::from_secs(3);
         let mut free = Instant::now();
         while Instant::now() < end {
-            if let Ok(w) = rx.recv_timeout(Duration::from_millis(10)) {
-                return Some(w);
+            match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(Turned) | Err(_) => {}
+                Ok(w) => return Some(w),
             }
             if Instant::now() >= free && self.read().is_some_and(|n| n != v) {
                 self.set(v);
@@ -145,7 +171,13 @@ impl Panel {
     }
 }
 
-pub fn run(hub: Arc<Hub>, rx: Receiver<Want>) {
+pub fn run(hub: Arc<Hub>, tx: Sender<Want>, rx: Receiver<Want>) {
+    listen(tx);
+    // Changes that nobody made by hand: at the start, by this app, or by plugging in.
+    let mut own = Instant::now() + Duration::from_secs(2);
+    let mut power = plugged();
+    // Follows closely while somebody is turning it.
+    let mut close = Instant::now();
     let tell = |v: Option<f32>| {
         let mut s = hub.lock();
         if s.sys.brightness != v {
@@ -164,12 +196,28 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Want>) {
     loop {
         match next.take().map_or_else(|| rx.recv_timeout(wait), Ok) {
             Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Turned) => {
+                let p = plugged();
+                if p != power {
+                    (power, own) = (p, Instant::now() + Duration::from_secs(3));
+                }
+                close = Instant::now() + Duration::from_millis(1200);
+                if let Some(n) = panel.as_ref().and_then(|p| p.read()) {
+                    tell(Some(n as f32 / 100.0));
+                    if Instant::now() > own {
+                        crate::osd::touched(Knob::Brightness);
+                        hub.lock().knob = Some(Knob::Brightness);
+                        hub.wake();
+                    }
+                }
+            }
             Ok(Hold(v)) => {
                 if let Some(p) = &panel {
                     let l = nearest(&p.levels, v);
                     next = p.guard(l, &rx);
                     asked = next.is_none().then_some((l, 3));
                 }
+                own = Instant::now() + Duration::from_secs(3);
             }
             Ok(Level(v, last)) => {
                 let v = settle(&rx, v, last, free);
@@ -183,8 +231,10 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Want>) {
                     tell((!others.0.is_empty()).then_some(v));
                 }
                 free = Instant::now() + APART;
+                own = Instant::now() + Duration::from_secs(2);
             }
             Err(_) => {
+                power = plugged();
                 let now = panel.as_ref().and_then(|p| p.read());
                 match (now, asked.take()) {
                     (Some(n), Some((l, tries))) if n != l && tries > 0 => {
@@ -206,7 +256,11 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Want>) {
             }
         }
         // Asking a monitor is slow, so it happens rarely.
-        wait = Duration::from_secs(if panel.is_some() { 1 } else { 30 });
+        wait = match &panel {
+            Some(_) if Instant::now() < close => Duration::from_millis(40),
+            Some(_) => Duration::from_secs(1),
+            None => Duration::from_secs(30),
+        };
     }
 }
 
@@ -234,6 +288,31 @@ mod tests {
         assert!(t.elapsed() > Duration::from_millis(120), "a wheel first comes to rest");
     }
 
+    /// Lets Windows change the brightness, the way its own slider does, and puts it back.
+    #[test]
+    #[ignore = "moves this PC's brightness by a few percent"]
+    fn live_a_change_from_outside_is_shown() {
+        let Some(p) = Panel::open() else { return };
+        let was = p.read().unwrap();
+        let hub = Hub::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (h, t) = (hub.clone(), tx.clone());
+        std::thread::spawn(move || run(h, t, rx));
+        std::thread::sleep(Duration::from_millis(2600));
+        assert_eq!(hub.lock().knob.take(), None, "nobody has touched it yet");
+        let to = if was > 50 { was - 6 } else { was + 6 };
+        let set = |v: u8| std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=[uint32]0;Brightness=[byte]{v}}}).ReturnValue")]).output().unwrap();
+        set(to);
+        std::thread::sleep(Duration::from_millis(300));
+        let (k, v) = { let mut s = hub.lock(); (s.knob.take(), s.sys.brightness) };
+        set(was);
+        println!("asked {to}, knob {k:?}, level {v:?}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(p.read(), Some(was), "put back");
+        assert_eq!(k, Some(Knob::Brightness));
+        assert!((v.unwrap() * 100.0 - to as f32).abs() < 3.0);
+    }
+
     /// Scrolls and drags the real brightness, checks that it never jumps back, then restores it.
     #[test]
     #[ignore]
@@ -242,7 +321,8 @@ mod tests {
         let was = p.read().unwrap();
         let hub = Hub::new();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || run(hub, rx));
+        let t = tx.clone();
+        std::thread::spawn(move || run(hub, t, rx));
         std::thread::sleep(Duration::from_millis(700));
         let mut seen = vec![was];
         let mut look = |ms: u64| {

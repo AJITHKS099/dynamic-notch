@@ -156,10 +156,6 @@ pub fn windows(hub: Arc<Hub>) {
             let f = fullscreen(hub.fullscreen.load(Relaxed));
             wake |= hub.fullscreen.swap(f, Relaxed) != f;
         }
-        // While clicks pass through the slit, so does the mouse, and Windows tells the notch nothing about it.
-        let mut p = POINT::default();
-        let near = hub.ghost.load(Relaxed) && unsafe { GetCursorPos(&mut p) }.is_ok() && hub.on_slit(p.x, p.y);
-        wake |= near;
         if wake {
             hub.wake();
         }

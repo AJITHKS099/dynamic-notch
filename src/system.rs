@@ -135,24 +135,36 @@ unsafe trait IQuietHours: windows_core::IUnknown {
     fn profile(&self, out: *mut PWSTR) -> HRESULT;
     fn set_profile(&self, name: PCWSTR) -> HRESULT;
 }
-struct Focus(IQuietHours);
+/// The link to it goes dead when Windows starts its notification service anew, and is then made again.
+pub struct Focus(std::cell::RefCell<IQuietHours>);
 impl Focus {
-    fn load() -> Option<Focus> {
+    fn link() -> Option<IQuietHours> {
         const ID: GUID = GUID::from_u128(0xf53321fa_34f8_4b7f_b9a3_361877cb94cf);
-        unsafe { CoCreateInstance(&ID, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER) }.ok().map(Focus)
+        unsafe { CoCreateInstance(&ID, None, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER) }.ok()
     }
-    fn read(&self) -> Option<bool> {
-        unsafe {
+    pub fn load() -> Option<Focus> {
+        Some(Focus(std::cell::RefCell::new(Self::link()?)))
+    }
+    /// Asks, and once more over a new link if that fails.
+    fn with<T>(&self, f: impl Fn(&IQuietHours) -> Option<T>) -> Option<T> {
+        let first = f(&self.0.borrow());
+        first.or_else(|| {
+            self.0.replace(Self::link()?);
+            f(&self.0.borrow())
+        })
+    }
+    pub fn read(&self) -> Option<bool> {
+        self.with(|q| unsafe {
             let mut p = PWSTR::null();
-            self.0.profile(&mut p).ok().ok()?;
+            q.profile(&mut p).ok().ok()?;
             let s = p.to_string().ok()?;
             CoTaskMemFree(Some(p.0 as _));
             Some(!s.ends_with("Unrestricted"))
-        }
+        })
     }
-    fn set(&self, on: bool) {
+    pub fn set(&self, on: bool) {
         let n = if on { w!("Microsoft.QuietHoursProfile.PriorityOnly") } else { w!("Microsoft.QuietHoursProfile.Unrestricted") };
-        let _ = unsafe { self.0.set_profile(n) };
+        self.with(|q| unsafe { q.set_profile(n).ok().ok() });
     }
 }
 
@@ -162,7 +174,19 @@ fn battery() -> Option<(u8, bool)> {
     (s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100).then_some((s.BatteryLifePercent, s.ACLineStatus == 1))
 }
 
-fn subkeys(root: HKEY, path: &str) -> Vec<String> {
+/// The Wi-Fi network in use and its bars, 0 to 5. Unlike the list of networks, this needs no location.
+fn network() -> Option<(String, u8)> {
+    use windows::Networking::Connectivity::*;
+    for p in NetworkInformation::GetConnectionProfiles().ok()? {
+        let on = p.IsWlanConnectionProfile().unwrap_or(false) && p.GetNetworkConnectivityLevel().is_ok_and(|l| l != NetworkConnectivityLevel::None);
+        if on {
+            let name = crate::notify::tidy(&p.ProfileName().ok()?.to_string());
+            return Some((name, p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(0).min(5))).filter(|n| !n.0.is_empty());
+        }
+    }
+    None
+}
+pub fn subkeys(root: HKEY, path: &str) -> Vec<String> {
     let mut v = vec![];
     unsafe {
         let mut k = HKEY::default();
@@ -467,6 +491,7 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
     let power = Power::load();
     let focus = Focus::load();
     let films = crate::camera::watch(&hub);
+    let mut net: (Option<std::time::Instant>, Option<(String, u8)>) = (None, None);
     let (mut mics, mut doors) = (Mics::default(), Doors::default());
     loop {
         let mut next = match rx.recv_timeout(Duration::from_secs(2)) {
@@ -507,7 +532,12 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
         }
         let old = hub.lock().sys.call.clone();
         let shut = doors.look();
-        let mut new = System { brightness: None, wifi: is_on(RadioKind::WiFi), bluetooth: is_on(RadioKind::Bluetooth), battery: battery(), power: power.read(), focus: focus.as_ref().and_then(|f| f.read()), call: recording(&mut mics, old), mic: Access::Allowed, camera: None, camera_app: None };
+        let mut new = System { brightness: None, wifi: is_on(RadioKind::WiFi), bluetooth: is_on(RadioKind::Bluetooth), net: None, battery: battery(), power: power.read(), focus: focus.as_ref().and_then(|f| f.read()), call: recording(&mut mics, old), mic: Access::Allowed, camera: None, camera_app: None };
+        // Takes some 40 ms, so while the notch is closed it is only kept roughly right.
+        if hub.open.load(std::sync::atomic::Ordering::Relaxed) || net.0.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            net = (Some(std::time::Instant::now()), new.wifi.filter(|on| *on).and_then(|_| network()));
+        }
+        new.net = net.1.clone().filter(|_| new.wifi == Some(true));
         new.mic = access(shut[0], new.call.is_some());
         new.camera_app = if films.is_ok() { crate::camera::user() } else { user_of("webcam").map(|u| u.0) };
         new.camera = camera_on().map(|on| access(!on || shut[1], new.camera_app.is_some()));
@@ -530,6 +560,15 @@ mod tests {
     fn a_closed_device_is_never_in_use() {
         assert_eq!([access(false, false), access(true, false), access(true, true), access(false, true)], [Access::Allowed, Access::Blocked, Access::Blocked, Access::InUse]);
         println!("camera {:?} denied {} user {:?}", camera_on(), denied("webcam"), user_of("webcam"));
+    }
+
+    #[test]
+    #[ignore = "reads this PC's network"]
+    fn live_network() {
+        let _ = network();
+        let t = std::time::Instant::now();
+        let n = network();
+        println!("found {}, bars {:?}, one look takes {:.2} ms", n.is_some(), n.map(|n| n.1), t.elapsed().as_secs_f64() * 1000.0);
     }
 
     #[test]

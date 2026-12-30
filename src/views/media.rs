@@ -42,7 +42,7 @@ pub fn draw(cx: &mut Cx) {
         }
     }
 
-    let pb = r(679.0, 12.0, 44.0, 44.0);
+    let pb = r(679.0, 44.0, 44.0, 44.0);
     let h = cx.ui.hit(("palette", 0), pb);
     cx.ui.g.rect(pb, 14.0, FG.a(0.04 + 0.12 * h.t));
     cx.ui.g.stroke(pb, 14.0, 1.5, FG.a(0.2));
@@ -52,7 +52,7 @@ pub fn draw(cx: &mut Cx) {
     }
 
     // Words on or off.
-    let lb = r(627.0, 12.0, 44.0, 44.0);
+    let lb = r(627.0, 44.0, 44.0, 44.0);
     let h = cx.ui.hit(("lyricsbtn", 0), lb);
     let on = cx.c.lyrics > 0;
     cx.ui.g.rect(lb, 14.0, FG.a(if on { 0.12 } else { 0.04 } + 0.1 * h.t));

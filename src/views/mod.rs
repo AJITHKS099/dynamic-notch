@@ -2,6 +2,7 @@
 
 mod agents;
 mod clips;
+mod chat_ask;
 mod consent;
 mod idle;
 mod lyrics;
@@ -240,6 +241,11 @@ impl View {
     }
 }
 
+/// Will opening the notch show the question about chat messages?
+pub fn asks(c: &Config) -> bool {
+    chat_ask::open(c)
+}
+
 /// Panel height, with room for the words when the song has them.
 pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
     if welcome::open(c) {
@@ -247,6 +253,9 @@ pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
     }
     if consent::open(c) {
         return consent::HEIGHT;
+    }
+    if chat_ask::open(c) {
+        return chat_ask::HEIGHT;
     }
     let words = tab == Tab::Music && c.lyrics > 0 && lyrics::words(s).is_some();
     tab.height() + if words { lyrics::ROOM } else { 0.0 }
@@ -349,6 +358,26 @@ pub fn header(cx: &mut Cx) {
     if h.clicked {
         cx.v.settings = !cx.v.settings;
     }
+    // Silent: nothing slides out of the closed notch by itself.
+    let x = 693.0;
+    let h = cx.ui.hit(("tab", 98), r(x - 24.0, 0.0, 48.0, 48.0));
+    let on = cx.ui.fade(("quiet", 0), cx.c.quiet, 16.0);
+    let c = FAINT.mix(FG, h.t * 0.7).mix(hex(0xFFB340), on);
+    cx.ui.g.icon(if cx.c.quiet { icons::BELL_OFF } else { icons::BELL }, x, y, 24.0, c);
+    if h.clicked {
+        cx.c.quiet = !cx.c.quiet;
+        crate::log::count("silent", cx.c.quiet as i64);
+    }
+}
+
+/// The Wi-Fi sign with as many of its four parts lit as the signal has strength. The rest stay grey.
+pub fn wifi(cx: &mut Cx, x: f32, y: f32, size: f32, parts: u8, c: Col) {
+    if parts < 4 {
+        cx.ui.g.icon(icons::WIFI, x, y, size, c.a(c.3 * 0.28));
+    }
+    if parts > 0 {
+        cx.ui.g.icon([icons::WIFI_0, icons::WIFI_1, icons::WIFI_2, icons::WIFI][parts.min(4) as usize - 1], x, y, size, c);
+    }
 }
 
 pub fn body(cx: &mut Cx, tab: Tab) {
@@ -357,6 +386,9 @@ pub fn body(cx: &mut Cx, tab: Tab) {
     }
     if consent::open(cx.c) {
         return consent::draw(cx);
+    }
+    if chat_ask::open(cx.c) {
+        return chat_ask::draw(cx);
     }
     match tab {
         Tab::Music => media::draw(cx),
@@ -390,10 +422,13 @@ pub fn themes(i: usize) -> Theme {
         3 => t(0x1B1729, 0x2A2540, 0x4F4678, 0xBFB0FF),
         4 => t(0x261910, 0x3A281B, 0x70492D, 0xFFB98A),
         5 => t(0x27161F, 0x3C2431, 0x7A4560, 0xFFB3D4),
+        // Drawn as its light counterpart: a white notch with pale grey cards.
+        WHITE => t(0x020202, 0x141416, 0x343438, 0xF2F0EC),
         _ => t(0x0C0C0C, 0x1B1B1B, 0x2A2A2A, 0xF2F0EC),
     }
 }
-pub const SURFACES: [&str; 6] = ["Black", "Graphite", "Rosé", "Lavender", "Peach", "Sakura"];
+pub const SURFACES: [&str; 7] = ["Black", "Graphite", "Rosé", "Lavender", "Peach", "Sakura", "White"];
+pub const WHITE: usize = 6;
 pub const SHAPES: [&str; 2] = ["Island", "Notch"];
 pub const PROGRESS: [&str; 6] = ["Wave", "Pixels", "Comet", "Song shape", "Simple", "Hearts"];
 pub const VISUALS: [&str; 4] = ["Pixels", "Bars", "Wave", "Off"];

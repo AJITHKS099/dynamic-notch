@@ -56,6 +56,7 @@ pub const PREV: &str = r#"<path d="M21.500 5.700v12.600a.8.8 0 0 1-1.250.66L12 1
 pub const HEART: &str = r#"<path d="M12 21s-9-5.600-9-12a5 5 0 0 1 9-3 5 5 0 0 1 9 3c0 6.400-9 12-9 12Z"/>"#;
 pub const CONTRAST: &str = r#"<circle cx="12" cy="12" r="10"/><path d="M12 18a6 6 0 0 0 0-12v12z"/>"#;
 pub const WIFI_0: &str = r#"<path d="M12 20h.01"/>"#;
+pub const WIFI_2: &str = r#"<path d="M12 20h.01M8.5 16.43a5 5 0 0 1 7 0M5 12.86a10 10 0 0 1 14 0"/>"#;
 pub const WIFI_1: &str = r#"<path d="M12 20h.01M8.5 16.43a5 5 0 0 1 7 0"/>"#;
 pub const LOCK: &str = r#"<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#;
 pub const MOUSE: &str = r#"<rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v4"/>"#;

@@ -123,6 +123,28 @@ fn look(cx: &Cx) -> crate::night::Look {
     crate::night::Look { night: cx.c.night, warmth: cx.c.warmth, mono: cx.c.mono, dim: cx.v.dim, slow: false }
 }
 
+fn onoff(v: Option<bool>) -> String {
+    v.map_or("Not found", |v| if v { "On" } else { "Off" }).into()
+}
+/// The two lines on the Wi-Fi tile: the network, or just on and off. The sign beside them shows how strong it is.
+fn net_words(on: Option<bool>, net: Option<&(String, u8)>) -> (String, String) {
+    match net.filter(|_| on == Some(true)) {
+        Some((name, bars)) => (name.clone(), if *bars == 0 { "No signal" } else { "Connected" }.into()),
+        None => ("Wi-Fi".into(), if on == Some(true) { "Not joined".into() } else { onoff(on) }),
+    }
+}
+/// The same for Bluetooth: the device, its battery if it tells, and how many more there are.
+fn dev_words(on: Option<bool>, l: &[Linked]) -> (String, String) {
+    let Some(d) = l.first().filter(|_| on == Some(true)) else { return ("Bluetooth".into(), onoff(on)) };
+    let s = match (d.battery, l.len() - 1) {
+        (Some(b), 0) => format!("{b}% battery"),
+        (Some(b), n) => format!("{b}%, +{n} more"),
+        (None, 0) => "Connected".into(),
+        (None, n) => format!("On, +{n} more"),
+    };
+    (d.name.clone(), s)
+}
+
 fn tiles(cx: &mut Cx) {
     let (sys, au) = (cx.s.sys.clone(), cx.s.audio.clone());
     // Tall sliders.
@@ -187,7 +209,6 @@ fn tiles(cx: &mut Cx) {
         }
         cx.ui.g.text(&words, r(b.x, b.y + 12.0, b.w, 32.0), M20, ink(b.y + 28.0), Al::C);
     }
-    let onoff = |v: Option<bool>| v.map_or("Not found", |v| if v { "On" } else { "Off" }).to_string();
     // Scrolling over the night light makes it warmer or cooler.
     let over = r(580.0, 52.0, 140.0, 104.0).has(cx.ui.inp.x, cx.ui.inp.y);
     if over && cx.c.night && cx.ui.inp.wheel != 0.0 {
@@ -198,9 +219,13 @@ fn tiles(cx: &mut Cx) {
         (true, true) => format!("Scroll: {:.0}%", cx.c.warmth * 100.0),
         (on, _) => onoff(Some(on)),
     };
+    let (net, joined) = net_words(sys.wifi, sys.net.as_ref());
+    let (dev, full) = dev_words(sys.bluetooth, &cx.s.linked);
+    // Windows counts five bars, the sign has four parts.
+    let bars = sys.net.as_ref().filter(|_| sys.wifi == Some(true)).map(|n| (n.1.min(5) * 4).div_ceil(5));
     let tiles: [(&'static str, String, String, Col, bool); 6] = [
-        (icons::WIFI, "Wi-Fi".into(), onoff(sys.wifi), BLUE, sys.wifi == Some(true)),
-        (icons::BLUETOOTH, "Bluetooth".into(), onoff(sys.bluetooth), BLUE, sys.bluetooth == Some(true)),
+        (icons::WIFI, net, joined, BLUE, sys.wifi == Some(true)),
+        (icons::BLUETOOTH, dev, full, BLUE, sys.bluetooth == Some(true)),
         (icons::MOON, "Night light".into(), night, hex(0xFF9A3C), cx.c.night),
         (icons::BELL_OFF, "Focus".into(), sys.focus.map_or("Not found", |f| if f { "On" } else { "Off" }).into(), hex(0x8E7BFF), sys.focus == Some(true)),
         (if au.muted { icons::VOLUME_OFF } else { icons::VOLUME }, "Mute".into(), if au.muted { "Muted" } else { "Sound on" }.into(), hex(0xFF9F0A), au.muted),
@@ -213,8 +238,11 @@ fn tiles(cx: &mut Cx) {
         let base = cx.ui.th.card;
         cx.ui.g.rect(b, 28.0, base.mix(FG, 0.08 * h.t).mix(base.mix(col, 0.3 + 0.1 * h.t), lit));
         cx.ui.g.circle(b.x + 35.0, b.y + 34.0, 21.5, FG.a(0.1).mix(col, lit));
-        cx.ui.g.icon(icon, b.x + 35.0, b.y + 34.0, 25.0, FG);
-        cx.ui.g.text(&a, r(b.x + 16.0, b.y + 53.0, 122.0, 26.0), T21, FG, Al::L);
+        match bars.filter(|_| i == 0) {
+            Some(n) => wifi(cx, b.x + 35.0, b.y + 34.0, 25.0, n, FG),
+            None => cx.ui.g.icon(icon, b.x + 35.0, b.y + 34.0, 25.0, FG),
+        }
+        cx.ui.g.text_fade(&a, r(b.x + 16.0, b.y + 53.0, 118.0, 26.0), T21, FG);
         cx.ui.g.text(&b2, r(b.x + 16.0, b.y + 74.0, 122.0, 25.0), T20, FG.a(0.85), Al::L);
         // The arrow to what is in reach.
         if (i == 0 && sys.wifi.is_some()) || (i == 1 && sys.bluetooth.is_some()) {
@@ -447,6 +475,19 @@ pub fn calls(cx: &mut Cx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_name_what_is_connected() {
+        let d = |n: &str, battery| Linked { name: n.into(), what: crate::near::What::Audio, battery };
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(dev_words(Some(true), &[d("Buds", Some(80)), d("Mouse", None)]), two("Buds", "80%, +1 more"));
+        assert_eq!(dev_words(Some(true), &[d("Buds", Some(80))]), two("Buds", "80% battery"));
+        assert_eq!(dev_words(Some(true), &[d("Buds", None)]), two("Buds", "Connected"));
+        assert_eq!(dev_words(Some(false), &[d("Buds", None)]), two("Bluetooth", "Off"));
+        assert_eq!(net_words(Some(true), Some(&("Home".into(), 4))), two("Home", "Connected"));
+        assert_eq!(net_words(Some(true), None), two("Wi-Fi", "Not joined"));
+        assert_eq!(net_words(Some(false), Some(&("Home".into(), 4))), two("Wi-Fi", "Off"));
+    }
     #[test]
     fn the_slider_goes_below_the_minimum() {
         for (level, dim) in [(1.0, 0.0), (0.4, 0.0), (0.0, 0.0), (0.0, 0.5), (0.0, 1.0)] {

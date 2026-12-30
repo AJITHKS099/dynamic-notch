@@ -1,7 +1,8 @@
 //! Coding agents on this PC: which need you, which are working, which are done.
-//! Reads the status files Claude Code and Codex already keep. Changes nothing of theirs.
+//! Reads the status files Claude Code, Codex and Antigravity already keep. Changes nothing of theirs.
 
 use crate::icons;
+use crate::notify::{tell, tidy, Face, Go, Notice};
 use crate::state::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -9,7 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -20,6 +21,16 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Kind {
     Claude,
     Codex,
+    Antigravity,
+}
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Claude => "Claude",
+            Kind::Codex => "Codex",
+            Kind::Antigravity => "Antigravity",
+        }
+    }
 }
 /// In the order they are listed.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -213,6 +224,7 @@ struct Reader {
     logs: HashMap<String, Option<PathBuf>>,
     /// Codex log: thread id and folder, or None for a helper thread.
     heads: HashMap<PathBuf, Option<(String, String)>>,
+    agy: crate::agy::Tasks,
 }
 
 impl Reader {
@@ -312,10 +324,52 @@ impl Reader {
         let mut v = vec![];
         self.claude(home, now, &mut v);
         self.codex(home, now, &mut v);
+        v.extend(self.agy.read(home, now, KEEP, || !processes("antigravity").0.is_empty()));
         v.sort_by(|a, b| a.mood.partial_cmp(&b.mood).unwrap().then(b.since.cmp(&a.since)));
         self.tails.retain(|p, _| p.exists());
         v
     }
+}
+
+/// Notices when an agent is done or needs the person. What was so at the first look is no news.
+#[derive(Default)]
+struct News {
+    was: Option<HashMap<String, Mood>>,
+    /// Done at the last look. Some only pause for a moment between two steps.
+    ending: HashMap<String, u64>,
+}
+impl News {
+    fn look(&mut self, l: &[Agent]) -> Vec<Agent> {
+        let Some(was) = &mut self.was else {
+            self.was = Some(l.iter().map(|a| (a.id.clone(), a.mood)).collect());
+            return vec![];
+        };
+        let mut out = vec![];
+        for a in l {
+            let before = was.get(&a.id).copied();
+            if a.mood == Mood::Done && matches!(before, Some(Mood::Works | Mood::Needs)) {
+                if self.ending.insert(a.id.clone(), a.since) != Some(a.since) {
+                    continue;
+                }
+                // The person who stopped it knows.
+                if a.detail.1 != "Stopped" {
+                    out.push(a.clone());
+                }
+            } else if a.mood == Mood::Needs && before != Some(Mood::Needs) {
+                out.push(a.clone());
+            }
+            self.ending.remove(&a.id);
+            was.insert(a.id.clone(), a.mood);
+        }
+        was.retain(|id, _| l.iter().any(|a| a.id == *id));
+        self.ending.retain(|id, _| l.iter().any(|a| a.id == *id));
+        out
+    }
+}
+fn notice(a: &Agent) -> Notice {
+    let who = a.kind.name();
+    let title = if a.mood == Mood::Needs { format!("{who} needs your input") } else { format!("{who} has finished") };
+    Notice { face: Face::Agent(a.kind), title, text: tidy(&a.title), open: Some(Go::Agent(a.kind, a.pid)), at: Instant::now() }
 }
 
 pub fn run(hub: Arc<Hub>) {
@@ -323,40 +377,60 @@ pub fn run(hub: Arc<Hub>) {
     #[cfg(debug_assertions)]
     let home = std::env::var_os("ISLAND_AGENTS").map_or(home, PathBuf::from);
     let mut r = Reader::default();
+    let mut news = News::default();
     loop {
-        // Only while the island is open.
-        hub.rest(|| !hub.wants.agents.load(Relaxed));
+        // While the island is open, or to say what they have come to.
+        hub.rest(|| !hub.wants.agents.load(Relaxed) && !hub.agent_news.load(Relaxed));
         let v = r.all(&home, now_ms());
+        if hub.agent_news.load(Relaxed) {
+            news.look(&v).iter().for_each(|a| tell(&hub, notice(a)));
+        } else {
+            news = News::default();
+        }
+        let seen = hub.wants.agents.load(Relaxed);
         let mut s = hub.lock();
         if s.agents != v {
             s.agents = v;
             drop(s);
-            hub.wake();
+            // The closed island does not list them.
+            if seen {
+                hub.wake();
+            }
         } else {
             drop(s);
         }
-        hub.nap(1000, || hub.wants.agents.load(Relaxed));
+        let on = hub.wants.agents.load(Relaxed);
+        hub.nap(if on { 1000 } else { 1500 }, || hub.wants.agents.load(Relaxed) == on);
     }
 }
 
-/// Brings the window an agent runs in to the front.
-pub fn show(kind: Kind, pid: Option<u32>) {
-    let mut parent = HashMap::new();
-    let mut named = vec![];
+/// The processes whose name starts like this, and the parent of every process.
+fn processes(name: &str) -> (Vec<u32>, HashMap<u32, u32>) {
+    let (mut named, mut parent) = (vec![], HashMap::new());
     unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return (named, parent) };
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut more = Process32FirstW(snap, &mut e).is_ok();
         while more {
             parent.insert(e.th32ProcessID, e.th32ParentProcessID);
-            let n = String::from_utf16_lossy(&e.szExeFile).to_lowercase();
-            if kind == Kind::Codex && n.starts_with("codex") {
+            if String::from_utf16_lossy(&e.szExeFile).to_lowercase().starts_with(name) {
                 named.push(e.th32ProcessID);
             }
             more = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
     }
+    (named, parent)
+}
+
+/// Brings the window an agent runs in to the front.
+pub fn show(kind: Kind, pid: Option<u32>) {
+    let (named, parent) = processes(match kind {
+        Kind::Codex => "codex",
+        Kind::Antigravity => "antigravity",
+        // Several can run, so only the one that is meant will do.
+        Kind::Claude => "\0",
+    });
     // The agent itself rarely has a window: try the terminal, editor or app that started it.
     let mut tries = named;
     let mut p = pid;
@@ -404,6 +478,26 @@ fn window_of(pid: u32) -> Option<HWND> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn news_is_told_once() {
+        let a = |id: &str, mood, since| Agent { id: id.into(), kind: Kind::Claude, mood, title: "Fix it".into(), project: String::new(), detail: (icons::CHECK, String::new()), since, pid: None };
+        let mut n = News::default();
+        let mut look = |l: &[Agent]| n.look(l).iter().map(|a| (a.id.clone(), a.mood)).collect::<Vec<_>>();
+        assert!(look(&[a("1", Mood::Works, 1), a("2", Mood::Done, 1), a("3", Mood::Needs, 1)]).is_empty(), "old news");
+        assert!(look(&[a("1", Mood::Done, 2)]).is_empty(), "it may go on at once");
+        assert!(look(&[a("1", Mood::Works, 3)]).is_empty(), "and did");
+        assert!(look(&[a("1", Mood::Done, 4)]).is_empty());
+        assert_eq!(look(&[a("1", Mood::Done, 4)]), [("1".to_string(), Mood::Done)]);
+        assert!(look(&[a("1", Mood::Done, 4)]).is_empty(), "only once");
+        assert_eq!(look(&[a("1", Mood::Done, 4), a("4", Mood::Needs, 5)]), [("4".to_string(), Mood::Needs)], "a new one that asks at once");
+        assert!(look(&[a("4", Mood::Needs, 5)]).is_empty());
+        assert!(look(&[a("4", Mood::Works, 6), a("5", Mood::Done, 6)]).is_empty(), "an old one that came into view");
+        let mut stopped = a("4", Mood::Done, 7);
+        stopped.detail.1 = "Stopped".into();
+        assert!(look(&[stopped.clone()]).is_empty() && look(&[stopped]).is_empty(), "the person knows");
+        assert_eq!(notice(&a("1", Mood::Done, 1)).title, "Claude has finished");
+    }
     use serde_json::json;
 
     fn session(status: &str, why: Option<&str>) -> Value {

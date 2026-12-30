@@ -225,6 +225,13 @@ pub fn remove(silent: bool) {
         crate::camera::switch(true);
     }
     stop();
+    // Nor stay Windows' notifications as this app had set them. Installed again, it asks again.
+    let mut c = crate::store::load(&crate::store::file());
+    if c.banners != (false, false) {
+        crate::banners::put_back(std::mem::take(&mut c.banners));
+        (c.notices, c.chats_asked) = (0, false);
+        let _ = crate::store::save(&crate::store::file(), &c);
+    }
     set_autostart_for(None);
     if let Some(s) = shortcut() {
         let _ = std::fs::remove_file(s);

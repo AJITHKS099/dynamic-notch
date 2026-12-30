@@ -15,10 +15,12 @@ pub const WIN_W: f32 = 900.0;
 pub const WIN_H: f32 = 640.0;
 
 /// 0 for the slit, 1 at the closed notch's height and above.
-/// How far down the mouse counts as resting on the slit over a browser.
-pub const SLIT_REACH: f32 = 10.0;
 fn full(h: f32) -> f32 {
     ((h - SLIT_H) / (IDLE_H - SLIT_H)).clamp(0.0, 1.0)
+}
+/// Between notch (0) and island (1): the curves at the screen edge go first, and only then does it come off the edge.
+fn loose(float: f32) -> f32 {
+    ((float - 0.35) / 0.65).clamp(0.0, 1.0)
 }
 
 pub struct App {
@@ -38,11 +40,13 @@ pub struct App {
     pub slit: bool,
     /// That window is a web browser, whose tabs lie right under the slit.
     pub browser: bool,
+    /// 0 is a notch hanging from the edge, 1 a floating island.
+    float: f32,
     /// Visibility of the closed notch's contents.
     idle: f32,
     resting: bool,
     /// The last outline drawn, and the size it was made for.
-    outline: Option<([f32; 6], ID2D1PathGeometry1)>,
+    outline: Option<([f32; 7], ID2D1PathGeometry1)>,
     /// What the closed notch is saying, with its width.
     note: Option<(crate::notify::Notice, f32)>,
     /// When it has been said.
@@ -51,6 +55,11 @@ pub struct App {
     note_more: bool,
     /// How visible it is.
     note_a: f32,
+    /// The level somebody is changing now, until when it shows, how visible it is, and the level drawn.
+    knob: Option<Knob>,
+    knob_end: f64,
+    knob_a: f32,
+    knob_v: f32,
     /// Area that takes the mouse, in design units.
     pub area: R,
 }
@@ -58,13 +67,19 @@ pub struct App {
 impl App {
     pub fn new(g: Gfx, hub: Arc<Hub>, cmd: Cmds, cfg: Config) -> App {
         let ui = Ui::new(g, views::themes(cfg.surface));
-        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
+        let float = (cfg.shape == 0) as i32 as f32;
+        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, float, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, knob: None, knob_end: 0.0, knob_a: 0.0, knob_v: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
     }
 
     /// Where a shape of this height sits: a floating island tucks closer to the edge as a slit.
     fn box_of(&self, w: f32, h: f32) -> R {
-        let y = if self.cfg.shape == 0 { 4.0 + 6.0 * full(h) } else { 0.0 };
+        let y = (4.0 + 6.0 * full(h)) * loose(self.float);
         r(WIN_W / 2.0 - w / 2.0, y, w, h)
+    }
+
+    /// Over a web browser it is always an island, which leaves the tabs in sight around it.
+    fn island(&self) -> bool {
+        self.cfg.shape == 0 || self.browser
     }
 
     /// Opens for someone who came to look around: never on a tab they have hidden.
@@ -85,24 +100,52 @@ impl App {
 
     /// Only an empty slit is on screen: no clock, countdown or progress that could move on.
     pub fn bare(&self) -> bool {
-        self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.note.is_none()
+        self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.note.is_none() && self.knob.is_none()
     }
     /// The closed notch is saying something.
     pub fn noting(&self) -> bool {
         !self.open && self.note.is_some() && (self.ui.now < self.note_end || self.note_more)
     }
     /// Ends it early. Gives what a click on it opens.
-    pub fn end_note(&mut self) -> Option<String> {
+    pub fn end_note(&mut self) -> Option<crate::notify::Go> {
         self.note_end = self.ui.now;
         self.note.as_ref().and_then(|n| n.0.open.clone())
     }
+    /// The closed notch shows a level that is being changed.
+    fn turning(&self) -> bool {
+        !self.open && self.knob.is_some() && self.ui.now < self.knob_end
+    }
+    /// Takes up what the workers heard about volume and brightness.
+    fn knobs(&mut self) {
+        let hub = self.hub.clone();
+        let mut s = hub.lock();
+        if let Some(k) = s.knob.take().filter(|_| self.cfg.knob_note && !self.open) {
+            if self.knob != Some(k) {
+                self.knob_v = views::notice::knob(&s, k).0;
+            }
+            self.knob = Some(k);
+            self.knob_end = self.ui.now + 1.7;
+            // What was being said goes on afterwards.
+            if self.note.is_some() && self.ui.now < self.note_end {
+                self.note_end = self.note_end.max(self.knob_end + 2.5);
+            }
+        }
+        if self.open || (self.knob_a == 0.0 && self.ui.now >= self.knob_end) {
+            (self.knob, self.knob_a) = (None, 0.0);
+        }
+    }
+
     /// Takes the next thing to say, and keeps the one on show while the mouse rests on it.
     fn notes(&mut self) {
         const LONG: std::time::Duration = std::time::Duration::from_secs(20);
         let hub = self.hub.clone();
         let mut s = hub.lock();
         // Waiting behind the open panel or a game, they grow old.
-        s.notices.retain(|n| n.at.elapsed() < LONG);
+        if let Some(c) = s.banners.take() {
+            self.cfg.banners = c;
+        }
+        let quiet = self.cfg.quiet;
+        s.notices.retain(|n| (!quiet || matches!(n.face, crate::notify::Face::Own)) && n.at.elapsed() < LONG && (self.cfg.device_note || !matches!(n.face, crate::notify::Face::Device(..))));
         if self.open {
             self.note = None;
             self.note_a = 0.0;
@@ -126,6 +169,7 @@ impl App {
             self.view.near = None;
         }
         self.open = on;
+        self.hub.open.store(on, std::sync::atomic::Ordering::Relaxed);
         if !on {
             self.view.settings = false;
             self.view.share_failed = false;
@@ -146,16 +190,21 @@ impl App {
     fn motion(&mut self) -> bool {
         let (tw, th) = if self.open {
             (W, views::height(self.view.tab, &self.hub.lock(), &self.cfg))
+        } else if self.turning() {
+            (views::notice::KNOB_W, IDLE_H)
         } else if let Some((_, w)) = self.note.as_ref().filter(|_| self.noting()) {
             (*w, views::notice::HEIGHT)
         } else {
-            let w = views::idle_width(&self.hub.lock(), &self.cfg, &self.view, self.slit);
+            let w = views::idle_width(&mut self.ui.g, &self.hub.lock(), &self.cfg, &self.view, self.slit);
             if self.slit { (w * 0.5, SLIT_H) } else { (w, IDLE_H) }
         };
         self.w.target = tw;
         self.h.target = th;
         let dt = self.ui.dt;
         let mut m = self.w.step(dt) | self.h.step(dt);
+        let loose = self.island() as i32 as f32;
+        m |= self.float != loose;
+        self.float = crate::anim::ease(self.float, loose, 14.0, dt);
         if self.view.tab != self.shown && self.open {
             // Out in 80 ms, then in over 180 ms.
             self.fade -= dt / 0.08;
@@ -174,11 +223,15 @@ impl App {
         }
         let to = (self.view.settings && self.open) as i32 as f32;
         self.over = crate::anim::ease(self.over, to, 20.0, dt);
-        let said = (self.noting() && self.ui.now < self.note_end) as i32 as f32;
+        let turning = self.turning();
+        self.knob_a = crate::anim::ease(self.knob_a, turning as i32 as f32, if turning { 16.0 } else { 26.0 }, dt);
+        let level = self.knob.map_or(self.knob_v, |k| views::notice::knob(&self.hub.lock(), k).0);
+        self.knob_v = crate::anim::ease(self.knob_v, level, 22.0, dt);
+        let said = (self.noting() && !turning && self.ui.now < self.note_end) as i32 as f32;
         self.note_a = crate::anim::ease(self.note_a, said, if said > 0.0 { 13.0 } else { 26.0 }, dt);
-        let show = (!self.open && !self.slit && !self.noting()) as i32 as f32;
+        let show = (!self.open && !self.slit && !self.noting() && !turning) as i32 as f32;
         self.idle = crate::anim::ease(self.idle, show, if show > 0.0 { 16.0 } else { 30.0 }, dt);
-        m | (self.over != to) | (self.idle != show) | (self.note_a != said)
+        m | (self.over != to) | (self.idle != show) | (self.note_a != said) | (self.knob_a != turning as i32 as f32) | (self.knob_v != level)
     }
 
     /// Looks up words once per song, and only while they could be seen.
@@ -284,6 +337,7 @@ impl App {
         self.view.sending = self.view.share.as_ref().and_then(|s| s.progress());
         self.ui.hand = false;
         self.ui.th = views::themes(self.cfg.surface);
+        self.ui.g.light = self.cfg.surface == views::WHITE;
         if let Some((end, _)) = self.view.timer {
             if self.ui.now >= end {
                 self.view.timer = None;
@@ -294,6 +348,7 @@ impl App {
             }
         }
         self.undim();
+        self.knobs();
         self.notes();
         let gliding = self.motion();
         self.ui.moving |= gliding;
@@ -303,6 +358,9 @@ impl App {
         if self.noting() {
             self.view.wake_in((self.note_end - self.ui.now) as f32 + 0.01);
         }
+        if self.turning() {
+            self.view.wake_in((self.knob_end - self.ui.now) as f32 + 0.01);
+        }
         self.ask_words();
         self.ask_festival();
         let b = self.box_of(self.w.x.max(40.0), self.h.x.max(4.0));
@@ -310,18 +368,19 @@ impl App {
         // How open the shape is, 0 to 1.
         // Height counts too, because a closed notch with lyrics on it is wide.
         let p = ((self.w.x - 397.0) / (W - 397.0)).min((self.h.x - IDLE_H) / (Tab::Music.height() - IDLE_H)).clamp(0.0, 1.0);
-        let notch = self.cfg.shape == 1;
-        let f = full(b.h);
-        let rad = if notch { 7.0 + 19.0 * f + 36.0 * p } else { (IDLE_H / 2.0) + 21.0 * p };
-        let flare = if notch { 3.0 + 7.0 * f + 6.0 * p } else { 0.0 };
+        let (f, free) = (full(b.h), loose(self.float));
+        let hung = 7.0 + 19.0 * f + 36.0 * p;
+        let rad = hung + (IDLE_H / 2.0 + 21.0 * p - hung) * free;
+        // Where it meets the screen's edge it curves outward, and once off the edge it is round there as well.
+        let flare = (3.0 + 7.0 * f + 6.0 * p) * (1.0 - self.float / 0.35).max(0.0);
         let th = self.ui.th;
         // A notch starts just above the screen, which hides the outline along its top edge.
-        let up = if notch { 2.0 } else { 0.0 };
-        let key = [b.x, b.y - up, b.w, b.h + up, rad, flare];
+        let up = 2.0 * (1.0 - free);
+        let key = [b.x, b.y - up, b.w, b.h + up, rad, flare, rad * free];
         let geo = match &self.outline {
             Some((k, g)) if *k == key => g.clone(),
             _ => {
-                let Ok(g) = self.ui.g.island(r(key[0], key[1], key[2], key[3]), rad, flare) else { return act };
+                let Ok(g) = self.ui.g.island(r(key[0], key[1], key[2], key[3]), rad, flare, rad * free) else { return act };
                 self.outline = Some((key, g.clone()));
                 g
             }
@@ -410,6 +469,20 @@ impl App {
                 cx.ui.g.unlayer();
             }
         }
+        let knob_a = self.knob_a * smooth(0.35, 0.95, b.h / IDLE_H);
+        if let Some(k) = self.knob.filter(|_| knob_a > 0.0 && !self.open) {
+            let mask = gliding || knob_a < 1.0;
+            if mask {
+                cx.ui.g.layer(Some(&geo), b, knob_a);
+            }
+            let (x, y) = (WIN_W / 2.0 - views::notice::KNOB_W / 2.0, b.y + (b.h - IDLE_H).min(0.0) * 0.5);
+            cx.ui.enter(x, y);
+            views::notice::level_bar(&mut cx, k, self.knob_v);
+            cx.ui.leave(x, y);
+            if mask {
+                cx.ui.g.unlayer();
+            }
+        }
         // A hairline of progress along the closed island while files move.
         if let Some(q) = cx.v.sending.filter(|_| p == 0.0) {
             let side = 12.0 + 24.0 * f;
@@ -452,7 +525,8 @@ impl App {
             a = a.union(&b);
             a = r(a.x - 16.0, a.y, a.w + 32.0, a.h + 16.0);
         }
-        a = r(a.x - 17.0, a.y, a.w + 34.0, a.h + 1.0);
+        // Up to the very edge, where a quick move of the mouse ends.
+        a = r(a.x - 17.0, 0.0, a.w + 34.0, a.y + a.h + 1.0);
         if over > 0.0 {
             a = a.union(&r(x0 + OVERLAY.x - 14.0, b.y, OVERLAY.w + 28.0, OVERLAY.y + OVERLAY.h + 20.0));
         }
@@ -493,22 +567,8 @@ impl App {
         act
     }
 
-    /// Half the width in which the mouse counts as resting on the slit.
-    pub fn slit_reach(&self) -> f32 {
-        self.w.target / 2.0 + 4.0
-    }
-
-    /// Near enough to the slit to be still resting on it. Hands are not steady, and the slit is only a few pixels high.
-    pub fn around(&self, x: f32, y: f32) -> bool {
-        (x - WIN_W / 2.0).abs() < self.slit_reach() + 20.0 && (-5.0..SLIT_REACH + 8.0).contains(&y)
-    }
-
     /// True when (x, y) in window design units is over the island or its settings card.
     pub fn over(&self, x: f32, y: f32) -> bool {
-        if self.slit && self.browser && !self.open && !self.noting() {
-            // Tight, because the tabs are right there.
-            return (x - WIN_W / 2.0).abs() < self.slit_reach() && (-5.0..SLIT_REACH).contains(&y);
-        }
         let t = self.box_of(self.w.target, self.h.target);
         let b = self.box_of(self.w.x, self.h.x).union(&t);
         let grown = r(b.x - 14.0, -5.0, b.w + 28.0, b.y + b.h + 19.0);

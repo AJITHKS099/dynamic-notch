@@ -3,7 +3,7 @@
 use crate::gfx::{Col, Img};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
@@ -55,6 +55,8 @@ pub struct System {
     pub brightness: Option<f32>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
+    /// The Wi-Fi network in use, and how strong it is, 0 to 5.
+    pub net: Option<(String, u8)>,
     pub battery: Option<(u8, bool)>,
     /// 0 battery, 1 balanced, 2 performance.
     pub power: Option<usize>,
@@ -97,8 +99,27 @@ pub struct Weather {
     pub sun: (i32, i32),
 }
 
+/// What the closed notch can show the level of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Knob {
+    Volume,
+    Brightness,
+}
+
+/// A connected Bluetooth device.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Linked {
+    pub name: String,
+    pub what: crate::near::What,
+    pub battery: Option<u8>,
+}
+
 #[derive(Default)]
 pub struct Shared {
+    /// Somebody is turning this right now. Taken by the UI.
+    pub knob: Option<Knob>,
+    /// The Bluetooth devices connected now, the most telling first.
+    pub linked: Vec<Linked>,
     /// Networks and devices, while their list is open.
     pub near: crate::near::Nearby,
     pub media: Option<Media>,
@@ -122,6 +143,8 @@ pub struct Shared {
     pub update: crate::update::State,
     /// What the closed notch has yet to say.
     pub notices: std::collections::VecDeque<crate::notify::Notice>,
+    /// What has just been changed in Windows for the messages, to be remembered.
+    pub banners: Option<crate::banners::Changed>,
     /// Why no messages arrive although they are wanted.
     pub silent: Option<crate::notify::Why>,
     /// None where no way to set the fans was found.
@@ -151,6 +174,10 @@ pub enum AudioCmd {
     TestSpeakers,
     /// Something is about to show: read everything now.
     Look,
+    /// Windows says the volume was changed.
+    Turned,
+    /// Windows says a sound device came or went.
+    Plugs,
 }
 pub enum SysCmd {
     Focus(bool),
@@ -181,9 +208,8 @@ pub struct Cmds {
     pub chore: Sender<crate::watch::Chore>,
     pub update: Sender<crate::update::Ask>,
     /// Which messages to show, as in the settings.
-    pub notify: Sender<usize>,
+    pub notify: Sender<crate::notify::Say>,
     /// Whether to say so when a Bluetooth device connects.
-    pub battery: Sender<bool>,
     /// A fan mode, by its place in the list.
     pub fans: Sender<usize>,
 }
@@ -205,12 +231,16 @@ pub struct Hub {
     pub fullscreen: AtomicBool,
     /// The window behind the notch is a web browser.
     pub browser: AtomicBool,
-    /// The slit lets clicks through to that browser.
-    pub ghost: AtomicBool,
+    /// The closed notch says when a coding agent is done or needs an answer.
+    pub agent_news: AtomicBool,
+    /// Messages from chat apps are wanted, but Windows passes none on.
+    pub chat_signs: AtomicBool,
+    /// The closed notch shows volume and brightness.
+    pub levels: AtomicBool,
+    /// The notch is open.
+    pub open: AtomicBool,
     /// Nobody would notice if the notch were gone for a moment.
     pub calm: AtomicBool,
-    /// Where the slit is on the screen: left, right and bottom.
-    pub slit: [AtomicI32; 3],
     /// Counts the changes in `wants`, for workers that sleep until there is one.
     turns: Mutex<u32>,
     turn: Condvar,
@@ -218,14 +248,10 @@ pub struct Hub {
 
 impl Hub {
     pub fn new() -> Arc<Hub> {
-        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), ghost: AtomicBool::new(false), calm: AtomicBool::new(false), slit: Default::default(), turns: Mutex::new(0), turn: Condvar::new() })
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), levels: AtomicBool::new(false), agent_news: AtomicBool::new(false), chat_signs: AtomicBool::new(false), open: AtomicBool::new(false), calm: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
     }
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
-    }
-    pub fn on_slit(&self, x: i32, y: i32) -> bool {
-        let [l, r, b] = [0, 1, 2].map(|i| self.slit[i].load(Ordering::Relaxed));
-        (l..r).contains(&x) && y < b
     }
     /// Nothing is on screen: every costly reading stops.
     pub fn quiet(&self) -> bool {

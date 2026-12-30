@@ -210,6 +210,8 @@ pub fn draw(cx: &mut Cx) {
 fn phone(cx: &mut Cx) {
     let s = cx.v.share.as_ref().unwrap();
     let b = r(46.0, 62.0, 196.0, 196.0);
+    // Phones read dark on light only, whatever the notch's colour.
+    let was = std::mem::replace(&mut cx.ui.g.light, false);
     cx.ui.g.rect(b, 22.0, hex(0xFFFFFF));
     let n = s.qr.len() as f32;
     let m = 168.0 / n;
@@ -224,6 +226,7 @@ fn phone(cx: &mut Cx) {
             x += run.max(1);
         }
     }
+    cx.ui.g.light = was;
     let (seen, moves) = (s.seen(), s.moves());
     let title = if seen { "Phone connected" } else { "Scan with your phone" };
     cx.ui.g.text(title, r(276.0, 66.0, 440.0, 36.0), St(28.0, 600, false), FG, Al::L);

@@ -1,10 +1,14 @@
 #![windows_subsystem = "windows"]
 
 mod agents;
+mod agy;
+mod chats;
 mod anim;
 mod app;
 mod audio;
+mod banners;
 mod battery;
+mod osd;
 mod bright;
 mod camera;
 mod clipboard;
@@ -200,37 +204,6 @@ fn unused() -> Duration {
     Duration::from_millis(if ok { unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(l.dwTime) as u64 } else { 0 })
 }
 
-/// The wait before the slit opens over a web browser, since the mouse passes there on its way to the tabs.
-#[derive(Default)]
-struct Rest {
-    since: Option<Instant>,
-    /// When the mouse slipped off.
-    off: Option<Instant>,
-    held: bool,
-}
-impl Rest {
-    const WAIT: Duration = Duration::from_secs(2);
-    /// `on` the slit, or at least `near` it, with a mouse button `down` or not. True once it has rested long enough.
-    fn tick(&mut self, now: Instant, on: bool, near: bool, down: bool) -> bool {
-        // Someone clicking there is busy with the browser, so the wait starts again.
-        let clicked = std::mem::replace(&mut self.held, down) && !down;
-        if near {
-            self.off = None;
-        } else if self.since.is_some() && now - *self.off.get_or_insert(now) > Duration::from_millis(300) {
-            (self.since, self.off) = (None, None);
-        }
-        if (on && self.since.is_none()) || (clicked && self.since.is_some()) {
-            // The mouse is noticed a moment after it arrives.
-            self.since = Some(now - Duration::from_millis(if clicked { 0 } else { 50 }));
-        }
-        let done = near && self.since.is_some_and(|t| now - t >= Self::WAIT);
-        if done {
-            *self = Rest::default();
-        }
-        done
-    }
-}
-
 /// Asks Windows to run this thread promptly and at full speed. Background apps are otherwise
 /// moved to slow cores, which shows up as stutter.
 fn prefer_smooth() {
@@ -314,7 +287,6 @@ fn run() -> Result<()> {
     let (clip, r7) = channel();
     let (update, r11) = channel();
     let (notify, r12) = channel();
-    let (battery, r13) = channel();
     let (fans, r14) = channel();
     // The names show up in debuggers and profilers.
     let go = |name: &str, f: Box<dyn FnOnce(std::sync::Arc<Hub>) + Send>| {
@@ -322,21 +294,29 @@ fn run() -> Result<()> {
         let _ = std::thread::Builder::new().name(name.into()).spawn(move || f(h));
     };
     go("media", Box::new(|h| media::run(h, r1)));
-    go("audio", Box::new(|h| audio::run(h, r2)));
+    go("audio", {
+        let t = audio.clone();
+        Box::new(|h| audio::run(h, t, r2))
+    });
     let b = bright.clone();
     go("system", Box::new(move |h| system::run(h, r3, b)));
-    go("bright", Box::new(|h| bright::run(h, r8)));
+    go("bright", {
+        let t = bright.clone();
+        Box::new(|h| bright::run(h, t, r8))
+    });
     go("night", Box::new(|_| night::run(r9)));
     go("near", Box::new(|h| near::run(h, r10)));
     go("net", Box::new(|h| net::run(h, r4)));
     go("thumbs", Box::new(|h| shell::thumbs(h, r5)));
     go("update", Box::new(|h| update::run(h, r11)));
     go("notify", Box::new(|h| notify::run(h, r12)));
-    go("battery", Box::new(|h| battery::run(h, r13)));
+    go("chats", Box::new(chats::run));
+    go("osd", Box::new(osd::run));
+    go("battery", Box::new(|h| battery::run(h)));
     go("fans", Box::new(|h| fans::run(h, r14)));
-    let _ = (update.send(update::Ask::Auto(cfg.auto_update)), notify.send(cfg.notices), battery.send(cfg.device_note));
+    let _ = (update.send(update::Ask::Auto(cfg.auto_update)), notify.send(notify::Say::Start(cfg.notices, cfg.banners)));
     if std::env::args().any(|a| a == "--updated") {
-        let n = notify::Notice { face: notify::Face::Own, title: "Dynamic Notch is up to date".into(), text: format!("Now version {}", env!("CARGO_PKG_VERSION")), open: None, at: Instant::now() };
+        let n = notify::Notice { face: notify::Face::Own, title: "Dynamic Notch is up to date".into(), text: if views::asks(&cfg) { "New: chat messages in the notch. Click to set it up.".into() } else { format!("Now version {}", env!("CARGO_PKG_VERSION")) }, open: None, at: Instant::now() };
         notify::tell(&hub, n);
     }
     go("stats", Box::new(stats::run));
@@ -352,7 +332,7 @@ fn run() -> Result<()> {
     if !cfg.city.is_empty() {
         let _ = ask.send(Ask::City(cfg.city.clone()));
     }
-    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery, fans };
+    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, fans };
     if cfg.night || cfg.mono {
         let _ = cmd.night.send(night::Look { night: cfg.night, warmth: cfg.warmth, mono: cfg.mono, dim: 0.0, slow: false });
     }
@@ -398,9 +378,6 @@ fn run() -> Result<()> {
     let mut moved = false;
     // Whole frames drawn since anything but the scene changed. The screen cycles through three buffers.
     let mut same = 0;
-    // The slit over a web browser: clicks go to the browser until the notch opens.
-    let mut ghost = false;
-    let mut rest_on = Rest::default();
     // When the update was last told that now is a good time.
     let mut offered: Option<Instant> = None;
     loop {
@@ -408,7 +385,7 @@ fn run() -> Result<()> {
         // Wait for something to do.
         let mut tick = false;
         if !dirty && !app.ui.moving && app.ui.live.is_none() {
-            let ms = if hover.is_some() || rest_on.since.is_some() || app.open { 16 } else { 500 };
+            let ms = if hover.is_some() || app.open { 16 } else { 500 };
             let ms = app.view.wake.map_or(ms, |t| ms.min(t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1));
             // A slow background scene draws on its own timer; anything else still wakes us at once.
             if app.ui.calm > 0.0 && !hidden {
@@ -430,6 +407,7 @@ fn run() -> Result<()> {
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             if m.message == WM_QUIT {
                 night::restore();
+                osd::restore();
                 let _ = store::save(&store::file(), &app.cfg);
                 log::end();
                 if app.cfg.keep_clips && app.view.clips_at.is_some() {
@@ -463,12 +441,10 @@ fn run() -> Result<()> {
             dirty |= !(matches!(e, Ev::Move) && app.ui.live.is_some() && !app.ui.inp.down);
             match e {
                 Ev::Move => {
-                    if !ghost && !app.open && hover.is_none() && inside && !app.noting() {
+                    if !app.open && hover.is_none() && inside && !app.noting() {
                         hover = Some(Instant::now());
                     }
                 }
-                // Sent just before clicks began to pass through.
-                Ev::Down if ghost => {}
                 Ev::Down => {
                     app.ui.inp.pressed = true;
                     app.ui.inp.down = true;
@@ -476,8 +452,11 @@ fn run() -> Result<()> {
                         app.ui.inp.pressed = false;
                         // A message opens its app; anything else opens the notch.
                         match app.noting().then(|| app.end_note()).flatten() {
-                            Some(s) => {
-                                let _ = app.cmd.chore.send(watch::Chore::Open(s));
+                            Some(go) => {
+                                let _ = app.cmd.chore.send(match go {
+                                    notify::Go::Link(s) => watch::Chore::Open(s),
+                                    notify::Go::Agent(k, pid) => watch::Chore::Show(k, pid),
+                                });
                             }
                             None => app.visit(),
                         }
@@ -545,9 +524,9 @@ fn run() -> Result<()> {
         }
         app.cfg.shelf.retain(|p| !gone.contains(p));
         let slit = hub.maximized.load(Relaxed);
-        app.browser = hub.browser.load(Relaxed);
-        if slit != app.slit {
-            app.slit = slit;
+        let browser = hub.browser.load(Relaxed);
+        if (slit, browser) != (app.slit, app.browser) {
+            (app.slit, app.browser) = (slit, browser);
             dirty = true;
         }
         for (why, v) in picked {
@@ -574,22 +553,6 @@ fn run() -> Result<()> {
             }
         }
 
-        let now = app.slit && app.browser && !app.open && !hidden && !app.noting();
-        if now != ghost {
-            ghost = now;
-            pass(hwnd, ghost);
-            hub.ghost.store(ghost, Relaxed);
-            hover = None;
-            rest_on = Rest::default();
-        }
-        if ghost {
-            let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
-            if rest_on.tick(Instant::now(), inside, app.around(app.ui.inp.x, app.ui.inp.y), down) {
-                app.visit();
-                hold = Instant::now();
-                dirty = true;
-            }
-        }
         // Open after a rest on the notch, close shortly after leaving.
         if let Some(t) = hover {
             if !inside {
@@ -627,6 +590,11 @@ fn run() -> Result<()> {
             }
         } else {
             away = None;
+        }
+        hub.levels.store(app.cfg.knob_note, Relaxed);
+        let news = app.cfg.agent_note && !app.cfg.quiet;
+        if hub.agent_news.swap(news, Relaxed) != news {
+            hub.turned();
         }
         let f = hub.fullscreen.load(Relaxed);
         if f != hidden {
@@ -760,12 +728,6 @@ fn run() -> Result<()> {
         let rg = ((a.x * z).floor() as i32, (a.y * z).floor() as i32, ((a.x + a.w) * z).ceil() as i32, ((a.y + a.h) * z).ceil() as i32);
         if rg != region {
             region = rg;
-            // What the watcher needs to notice the mouse while it passes through.
-            let c = x + ww / 2;
-            let half = (app.slit_reach() * z).ceil() as i32;
-            for (at, v) in hub.slit.iter().zip([c - half, c + half, y + (app::SLIT_REACH * z).ceil() as i32]) {
-                at.store(v, Relaxed);
-            }
             // Windows owns the region afterwards. Clicks outside it reach whatever is behind.
             unsafe { SetWindowRgn(hwnd, Some(CreateRectRgn(rg.0, rg.1, rg.2, rg.3)), false) };
         }
@@ -829,8 +791,6 @@ fn run() -> Result<()> {
                     STEP.set(None);
                     if out {
                         pass(hwnd, false);
-                        ghost = false;
-                        hub.ghost.store(false, Relaxed);
                     }
                     // The notch saw its own file pass over it.
                     EVENTS.with(|q| q.borrow_mut().retain(|e| !matches!(e, Ev::Drag(_))));
@@ -954,28 +914,6 @@ mod tests {
             assert_eq!(all.map(|a| a.0), [true, false, true], "takes the mouse");
             assert_eq!([all[1].1, all[2].1], [all[0].1; 2], "the picture stays");
         }
-    }
-    #[test]
-    fn the_wait_over_a_browser_is_two_seconds() {
-        use super::*;
-        let t0 = Instant::now();
-        // Gives when it opens, in ms, for a mouse described by (on, near, down) at each moment.
-        let opens = |f: &dyn Fn(u64) -> (bool, bool, bool)| {
-            let mut r = Rest::default();
-            (0..6000).step_by(16).find(|&ms| {
-                let (on, near, down) = f(ms);
-                r.tick(t0 + Duration::from_millis(ms), on, near, down)
-            })
-        };
-        let two = |v: Option<u64>, from: u64| v.is_some_and(|v| (from + 1940..from + 2020).contains(&v));
-        assert!(two(opens(&|_| (true, true, false)), 0), "at rest");
-        assert!(two(opens(&|ms| (ms % 500 < 300, true, false)), 0), "trembling");
-        assert!(two(opens(&|ms| (!(900..1100).contains(&ms), !(900..1100).contains(&ms), false)), 0), "slipped off for a moment");
-        assert!(two(opens(&|ms| (!(500..1000).contains(&ms), !(500..1000).contains(&ms), false)), 1000), "really left and came back");
-        assert!(two(opens(&|ms| (true, true, (800..900).contains(&ms))), 900), "clicked a tab");
-        assert!(two(opens(&|_| (true, true, true)), 0), "bringing a file");
-        assert_eq!(opens(&|ms| (ms < 200, ms < 300, false)), None, "only passing");
-        assert_eq!(opens(&|_| (false, true, false)), None, "never on it");
     }
     #[test]
     fn slower_frames_are_whole_refreshes() {

@@ -8,17 +8,27 @@ fn filetime_secs() -> u64 {
     (((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64) / 10_000_000
 }
 
+const CLOCK: St = St(24.0, 600, false);
+
 /// Width at rest; the slit is half of the plain one.
-pub fn idle_width(s: &Shared, c: &Config, v: &View, slit: bool) -> f32 {
+pub fn idle_width(g: &mut Gfx, s: &Shared, c: &Config, v: &View, slit: bool) -> f32 {
     if !slit && super::lyrics::on_notch(s, c, v) {
         560.0
     } else if s.obs.rec.is_some() || s.obs.live.is_some() || s.media.is_some() || s.sys.call.is_some() || v.timer.is_some() {
         397.0
     } else if slit {
         330.0
-    } else {
+    } else if super::season::any(s, c) || v.sending.is_some() {
         // Room for a scene beside the microphone and camera.
         372.0
+    } else {
+        // Only as wide as what it says. Every digit counts alike, so that it keeps still while the minutes pass.
+        let (h, m, _) = super::widgets::local_time();
+        let t: String = super::widgets::hm(h, m, c.clock24).0.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let signs = s.audio.has_mic as u8 + s.sys.camera.is_some() as u8;
+        let bell = c.reminders.iter().any(|r| r.due <= crate::remind::now());
+        let right = if s.sys.battery.is_some() { 74.0 } else { 0.0 } + 31.0 * signs as f32 + if bell { 30.0 } else { 0.0 };
+        (24.0 + g.measure(&t, CLOCK) + 20.0 + right + 24.0).max(170.0).round()
     }
 }
 
@@ -50,7 +60,7 @@ pub fn idle(cx: &mut Cx, w: f32) {
         clock_only = true;
         let (h, m, _) = super::widgets::local_time();
         let (t, _) = super::widgets::hm(h, m, cx.c.clock24);
-        let st = St(24.0, 600, false);
+        let st = CLOCK;
         gap = 24.0 + cx.ui.g.measure(&t, st) + 6.0;
         cx.ui.g.text(&t, r(24.0, 0.0, 140.0, IDLE_H), st, FG, Al::L);
     }

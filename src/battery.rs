@@ -1,4 +1,4 @@
-//! How full the batteries of Bluetooth devices are, as the devices told Windows, and a word when one connects.
+//! How full the batteries of Bluetooth devices are, as the devices told Windows, and a word when one connects or disconnects.
 
 use crate::near::{address, category, sort_of, yes, What, CATEGORY, CONNECTED, ADDRESS};
 use crate::notify::{Face, Notice};
@@ -95,44 +95,52 @@ fn watch() -> windows::core::Result<(DeviceWatcher, Receiver<Ev>)> {
     Ok((w, rx))
 }
 
-/// Says so when a device connects. `rx` carries the setting.
-pub fn run(hub: Arc<Hub>, rx: Receiver<bool>) {
+/// The devices connected now, the most telling first.
+fn linked(devs: &HashMap<String, Dev>) -> Vec<Linked> {
+    let mut by: HashMap<String, Linked> = HashMap::new();
+    for d in devs.values().filter(|d| d.on) {
+        let name = crate::notify::tidy(&d.d.Name().unwrap_or_default().to_string());
+        if let Some(a) = address(&d.d).filter(|_| !name.is_empty()) {
+            // A device can be here twice, once for each kind of Bluetooth.
+            let battery = of(&a);
+            by.entry(a).or_insert(Linked { name, what: sort_of(&category(&d.d)), battery });
+        }
+    }
+    let mut l: Vec<_> = by.into_values().collect();
+    l.sort_by(|a, b| (a.battery.is_none(), a.what != What::Audio, &a.name).cmp(&(b.battery.is_none(), b.what != What::Audio, &b.name)));
+    l
+}
+
+/// Follows the paired devices, and says so when one connects or disconnects.
+pub fn run(hub: Arc<Hub>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let mut on = false;
     loop {
-        while !on {
-            match rx.recv() {
-                Ok(v) => on = v,
-                Err(_) => return,
-            }
-        }
         let Ok((w, evs)) = watch() else {
             // No Bluetooth service on this PC, or not yet.
-            match rx.recv_timeout(Duration::from_secs(600)) {
-                Ok(v) => on = v,
-                Err(RecvTimeoutError::Disconnected) => return,
-                Err(_) => {}
-            }
+            std::thread::sleep(Duration::from_secs(600));
             continue;
         };
         let mut devs: HashMap<String, Dev> = HashMap::new();
-        // Devices that connected, by address: a device can be here twice, once for each kind of Bluetooth.
-        let mut news: HashMap<String, (Instant, String, What)> = HashMap::new();
+        // Devices that came or went, by address, and what they were before.
+        let mut news: HashMap<String, (Instant, bool, String, What)> = HashMap::new();
         let mut listed = false;
-        while on {
-            let e = evs.recv_timeout(Duration::from_millis(if news.is_empty() { 2000 } else { 300 }));
-            let mut came = |d: &DeviceInformation| {
-                if let Some(a) = address(d) {
-                    news.entry(a).or_insert((Instant::now(), d.Name().unwrap_or_default().to_string(), sort_of(&category(d))));
+        let mut looked = Instant::now();
+        loop {
+            let e = evs.recv_timeout(Duration::from_millis(if news.is_empty() { 2000 } else { 200 }));
+            let mut moved = |d: &DeviceInformation, was: bool| {
+                if let Some(a) = address(d).filter(|_| listed) {
+                    // The first change counts, so that one who drops out and is back at once goes unmentioned.
+                    news.entry(a).or_insert((Instant::now(), was, d.Name().unwrap_or_default().to_string(), sort_of(&category(d))));
                 }
             };
+            let mut fresh = true;
             match e {
                 Ok(Ev::There(d)) => {
                     let now = yes(&d, CONNECTED);
-                    if now && listed {
-                        came(&d);
+                    if now {
+                        moved(&d, false);
                     }
                     devs.insert(d.Id().unwrap_or_default().to_string(), Dev { d, on: now });
                 }
@@ -140,36 +148,49 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<bool>) {
                     if let Some(v) = u.Id().ok().and_then(|i| devs.get_mut(&i.to_string())) {
                         let _ = v.d.Update(&u);
                         let now = yes(&v.d, CONNECTED);
-                        if now && !v.on {
-                            came(&v.d);
+                        if now != v.on {
+                            moved(&v.d, v.on);
                         }
                         v.on = now;
                     }
                 }
                 Ok(Ev::Gone(id)) => {
-                    devs.remove(&id);
+                    if let Some(v) = devs.remove(&id).filter(|v| v.on) {
+                        moved(&v.d, true);
+                    }
                 }
                 Ok(Ev::Listed) => listed = true,
                 Err(RecvTimeoutError::Disconnected) => break,
-                Err(_) => {}
+                Err(_) => fresh = false,
             }
-            // A headset tells its level a moment after connecting; until then Windows still has the last one.
-            news.retain(|a, (t, name, what)| {
-                if t.elapsed() < Duration::from_millis(2600) {
+            let before = news.len();
+            news.retain(|a, (t, was, name, what)| {
+                let on = devs.values().any(|d| d.on && address(&d.d).as_ref() == Some(a));
+                // A headset tells its level a moment after connecting; until then Windows still has the last one.
+                if t.elapsed() < Duration::from_millis(if on { 2600 } else { 1000 }) {
                     return true;
                 }
-                let still = devs.values().any(|d| d.on && address(&d.d).as_ref() == Some(a));
-                let full = of(a);
-                if still && !name.trim().is_empty() && (full.is_some() || *what == What::Audio) {
-                    crate::notify::tell(&hub, Notice { face: Face::Device(*what, full), title: crate::notify::tidy(name), text: "Connected".into(), open: None, at: Instant::now() });
+                if on != *was && !name.trim().is_empty() {
+                    let (full, text) = if on { (of(a), "Connected") } else { (None, "Disconnected") };
+                    crate::notify::tell(&hub, Notice { face: Face::Device(*what, full), title: crate::notify::tidy(name), text: text.into(), open: None, at: Instant::now() });
                 }
                 false
             });
-            if let Ok(v) = rx.try_recv() {
-                on = v;
+            // Levels change slowly.
+            if listed && (fresh || news.len() != before || looked.elapsed() > Duration::from_secs(30)) {
+                looked = Instant::now();
+                let l = linked(&devs);
+                let mut s = hub.lock();
+                if s.linked != l {
+                    s.linked = l;
+                    drop(s);
+                    hub.wake();
+                }
             }
         }
         let _ = w.Stop();
+        hub.lock().linked.clear();
+        std::thread::sleep(Duration::from_secs(5));
     }
 }
 

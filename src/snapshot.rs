@@ -59,7 +59,8 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         let mut s = hub.lock();
         s.media = Some(Media { title: "Neon Harbor".into(), artist: "Kavi Rao".into(), playing: true, pos: 98.0, at: Instant::now(), len: 213.0, soft: Some(art.shrink(10, 5)), accent: art.accent(), art: Some(art.clone()) });
         s.audio = Audio { volume: 0.7, has_mic: true, out_name: "Speakers".into(), mic_name: "Microphone".into(), out_level: 0.12, mic_level: 0.14, bands: [0.9, 0.7, 0.45, 0.3, 0.1], ..Default::default() };
-        s.sys = System { brightness: Some(1.0), wifi: Some(true), bluetooth: Some(true), battery: Some((100, true)), power: Some(2), focus: Some(false), call: None, mic: Access::Allowed, camera: Some(Access::Allowed), camera_app: None };
+        s.linked = vec![Linked { name: "WH-1000XM5".into(), what: crate::near::What::Audio, battery: Some(80) }, Linked { name: "Mouse".into(), what: crate::near::What::Mouse, battery: None }];
+        s.sys = System { net: Some(("Home Network 5G".into(), 4)), brightness: Some(1.0), wifi: Some(true), bluetooth: Some(true), battery: Some((100, true)), power: Some(2), focus: Some(false), call: None, mic: Access::Allowed, camera: Some(Access::Allowed), camera_app: None };
         s.stats = Stats { cpu: Some(14.8), cpu_temp: Some(55.0), gpu: Some(19.6), gpu_temp: None, ram: Some(63.4), argus: true, has_argus: true };
         s.weather = Some(Ok(Weather { temp: 20.0, hi: 20.0, lo: 15.0, code: 0, day: true, place: "London".into(), country: "GB".into(), offset: 0, sun: (375, 1110) }));
     }
@@ -74,7 +75,6 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     let (chore, _f) = channel();
     let (update, _j) = channel();
     let (notify, _k) = channel();
-    let (battery, _l) = channel();
     let (fans, _m) = channel();
     let files: Vec<PathBuf> = ["Sunset over sea.png", "Launch teaser.mp4", "Night drive.mp3", "Invoice-October.pdf", "Brand kit.zip", "Notes.docx"].iter().map(|n| dir.join("files").join(n)).collect();
     std::fs::create_dir_all(dir.join("files")).ok();
@@ -87,6 +87,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         let mk = |id: &str, kind, mood, title: &str, project: &str, icon, detail: &str, secs: u64| Agent { id: id.into(), kind, mood, title: title.into(), project: project.into(), detail: (icon, detail.into()), since: now_ms() - secs * 1000, pid: None };
         hub.lock().agents = vec![
             mk("a", Maker::Codex, Mood::Needs, "Fix tax rounding at checkout", "storefront", crate::icons::BELL, "Allow Bash?", 65),
+            mk("e", Maker::Antigravity, Mood::Works, "Build a landing page", "shop", crate::icons::TERMINAL, "Running a command", 40),
             mk("b", Maker::Claude, Mood::Works, "Redesign the agents tab, and make a title long enough to run out of room", "a-project-with-quite-a-long-name", crate::icons::PENCIL, "Editing a file with a long enough name to run out of room.rs", 250),
             mk("c", Maker::Claude, Mood::Done, "Rate limits for the public API", "api", crate::icons::CHECK, "", 20),
             mk("d", Maker::Claude, Mood::Done, "Older", "api", crate::icons::CHECK, "", 9000),
@@ -95,8 +96,13 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     let mut cfg = Config { city: "London".into(), shelf: files.clone(), log: Some(false), welcomed: true, ..Default::default() };
     cfg.todos = ["Send the invoice", "Book the dentist"].map(|t| Todo { text: t.into(), done: false }).into();
     cfg.snippets = vec![Snippet { name: "Home address".into(), text: "12 Long Street\nLeeds LS1 4AB".into() }];
+    cfg.chats_asked = true;
+    // Everything once more in another colour.
+    if let Some(i) = std::env::var("SNAP_SURFACE").ok().and_then(|s| s.parse().ok()) {
+        cfg.surface = i;
+    }
     let g = Gfx::new(None, (WIN_W * zoom) as u32, (WIN_H * zoom) as u32, zoom)?;
-    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery, fans }, cfg);
+    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, fans }, cfg);
     for k in [
         Kind::Image(art.clone(), Arc::new(vec![]), (240, 240)),
         Kind::Colour("#FF2D55".into(), hex(0xFF2D55)),
@@ -131,6 +137,12 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         }
         Ok(())
     };
+    // Only the question about chat messages, for a quick look.
+    if std::env::var_os("SNAP_CHATS").is_some() {
+        app.open = true;
+        app.cfg.chats_asked = false;
+        return shot(&mut app, "19-chats");
+    }
     shot(&mut app, "00-idle")?;
     // Every frame of opening and closing at 165 Hz, for measuring how steady the picture is.
     #[cfg(debug_assertions)]
@@ -312,8 +324,8 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     app.cfg.art_backdrop = false;
     shot(&mut app, "13-Settings")?;
     let scroll = |app: &mut App, y: f32| app.ui.scroll.insert("settings", (y, y));
-    scroll(&mut app, 1010.0);
-    app.cfg.notices = 2;
+    scroll(&mut app, 1290.0);
+    app.cfg.notices = crate::notify::CHATS;
     hub.lock().silent = Some(crate::notify::Why::Off);
     app.cfg.tab_order = vec!["Shelf".into(), "Music".into()];
     app.cfg.tab_hidden = vec!["Agents".into(), "Launch".into()];
@@ -334,6 +346,10 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     }
     app.ui.now = 10.0;
     app.cfg.welcomed = true;
+    app.cfg.notices = 0;
+    app.cfg.chats_asked = false;
+    shot(&mut app, "19-chats")?;
+    app.cfg.chats_asked = true;
     app.open = false;
     {
         use crate::notify::{tell, Face, Notice};
@@ -344,6 +360,10 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
                 ("message", Face::App(Some(art.clone())), "Maya", "Lunch at one? The place by the station has a table for four, and Tom is coming too"),
                 ("headset", Face::Device(crate::near::What::Audio, Some(80)), "Headphones", "Connected"),
                 ("mouse-low", Face::Device(crate::near::What::Mouse, Some(15)), "A mouse with a very long name from a maker who likes words", "Connected"),
+                ("gone", Face::Device(crate::near::What::Audio, None), "Headphones", "Disconnected"),
+                ("agent-done", Face::Agent(crate::agents::Kind::Claude), "Claude has finished", "Fix tax rounding at checkout"),
+                ("agent-asks", Face::Agent(crate::agents::Kind::Antigravity), "Antigravity needs your input", "Build a landing page"),
+                ("chat", Face::App(None), "Maya sent you a message", "on WhatsApp"),
                 ("updated", Face::Own, "Dynamic Notch is up to date", "Now version 9.9.9"),
             ] {
                 say(face, a, b);
@@ -352,6 +372,20 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
                 shot(&mut app, &format!("40-note-{k}{n}"))?;
             }
         }
+        app.end_note();
+        hub.lock().notices.clear();
+        app.settle();
+        for (n, slit) in [("", false), ("-slit", true)] {
+            app.slit = slit;
+            for (k, knob, vol, mute) in [("volume", Knob::Volume, 0.64, false), ("mute", Knob::Volume, 0.64, true), ("bright", Knob::Brightness, 0.0, false)] {
+                {
+                    let mut s = hub.lock();
+                    (s.audio.volume, s.audio.muted, s.knob) = (vol, mute, Some(knob));
+                }
+                shot(&mut app, &format!("41-{k}{n}"))?;
+            }
+        }
+        hub.lock().audio.muted = false;
         app.slit = false;
         app.end_note();
         app.settle();
@@ -363,7 +397,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     app.cfg.shape = 0;
     shot(&mut app, "14-Lavender-island")?;
     // Nothing available at all.
-    app.cfg = Config { sites: vec![], welcomed: true, ..Default::default() };
+    app.cfg = Config { sites: vec![], welcomed: true, chats_asked: true, ..Default::default() };
     *hub.lock() = Shared::default();
     app.view.clips.clear();
     app.view.page = 0;
