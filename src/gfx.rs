@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -299,6 +299,8 @@ pub struct Gfx {
     pub period: f32,
     /// Set while the shape moves: text then glides instead of snapping to whole pixels.
     pub glide: bool,
+    /// How many refreshes of the screen each frame stays, while things move.
+    pub every: u32,
     layouts: HashMap<u64, (IDWriteTextLayout, u64)>,
 }
 
@@ -379,7 +381,7 @@ impl Gfx {
             let f0: &ID2D1Factory = &factory;
             let round = f0.CreateStrokeStyle(&base, None)?;
             let dash = f0.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_CUSTOM, ..base }, Some(&[3.5, 4.0]))?;
-            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, waited: false, part: None, clipped: false, period: refresh_period(), glide: false, layouts: HashMap::new() })
+            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), glide: false, layouts: HashMap::new() })
         }
     }
 
@@ -412,6 +414,10 @@ impl Gfx {
     pub fn wait(&mut self) {
         if !self.waited && !self.lost {
             unsafe { WaitForSingleObjectEx(self.dev.ready.0, 100, false) };
+            // Counted in refreshes, so slower motion stays even too.
+            for _ in 1..self.every {
+                let _ = unsafe { DwmFlush() };
+            }
             self.waited = true;
         }
     }

@@ -116,17 +116,62 @@ impl IDropTarget_Impl for Target_Impl {
     }
 }
 
-/// Starts dragging a file out of the island. Copy only: the original never moves.
-pub fn drag_out(hwnd: HWND, p: &Path) {
+/// Files as Windows hands them from one app to another. None when all of them are gone.
+fn parcel(files: &[PathBuf]) -> Option<IDataObject> {
     unsafe {
-        let r = (|| -> Result<()> {
-            let it: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p), None)?;
-            let d: IDataObject = it.BindToHandler(None, &BHID_DataObject)?;
-            SHDoDragDrop(Some(hwnd), &d, None, DROPEFFECT_COPY)?;
-            Ok(())
-        })();
-        let _ = r;
+        let ids: Vec<_> = files.iter().filter(|p| p.exists()).map(|p| ILCreateFromPathW(&HSTRING::from(p.as_path()))).filter(|i| !i.is_null()).collect();
+        let list: Vec<_> = ids.iter().map(|i| *i as *const _).collect();
+        let d = (!list.is_empty()).then(|| SHCreateShellItemArrayFromIDLists(&list).and_then(|a| a.BindToHandler(None, &BHID_DataObject)).ok()).flatten();
+        ids.into_iter().for_each(|i| ILFree(Some(i)));
+        d
     }
+}
+/// Drags files out of the island, until they are dropped. Copy only: the originals never move.
+pub fn drag_out(hwnd: HWND, files: &[PathBuf]) {
+    if let Some(d) = parcel(files) {
+        let _ = unsafe { SHDoDragDrop(Some(hwnd), &d, None, DROPEFFECT_COPY) };
+    }
+}
+
+fn pictures() -> PathBuf {
+    std::env::temp_dir().join("Dynamic Notch")
+}
+/// Removes pictures made for dragging, once whoever got them has had an hour to read them.
+pub fn tidy_pictures(age: std::time::Duration) {
+    for f in std::fs::read_dir(pictures()).into_iter().flatten().flatten() {
+        if f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age)) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+/// A copied picture is no file yet, so this makes one.
+pub fn picture_file(packed: &[u8]) -> Option<PathBuf> {
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+    std::thread::spawn(|| {
+        std::thread::sleep(HOUR + std::time::Duration::from_secs(5));
+        tidy_pictures(HOUR);
+    });
+    let (w, h, px) = crate::clipboard::parse_dib(&crate::clipboard::unpack(packed))?;
+    let dir = pictures();
+    std::fs::create_dir_all(&dir).ok()?;
+    let to = free_name(&dir, Path::new("Copied picture.png"));
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let s = f.CreateStream().ok()?;
+        s.InitializeFromFilename(&HSTRING::from(to.as_path()), GENERIC_WRITE.0).ok()?;
+        let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).ok()?;
+        e.Initialize(&s, WICBitmapEncoderNoCache).ok()?;
+        let mut fr = None;
+        e.CreateNewFrame(&mut fr, std::ptr::null_mut()).ok()?;
+        let fr = fr?;
+        fr.Initialize(None).ok()?;
+        fr.SetSize(w, h).ok()?;
+        fr.SetPixelFormat(&mut GUID_WICPixelFormat32bppBGRA.clone()).ok()?;
+        fr.WritePixels(h, w * 4, &px).ok()?;
+        fr.Commit().ok()?;
+        e.Commit().ok()?;
+    }
+    Some(to)
 }
 
 /// Shows a file dialog on its own thread; the choice arrives in `Shared::picked`.
@@ -265,6 +310,42 @@ pub fn set_autostart_for(exe: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hands_over_files_from_different_folders() {
+        let _ = unsafe { OleInitialize(None) };
+        let d = std::env::temp_dir().join(format!("notch-parcel-{}", std::process::id()));
+        let files = [d.join("a/One.txt"), d.join("b c/Zwei ä.png")].map(|f| PathBuf::from(f.to_string_lossy().replace('/', "\\")));
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        let got = |v: &[PathBuf]| {
+            let f = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            parcel(v).map(|p| unsafe {
+                let mut m = p.GetData(&f).expect("browsers ask for this format");
+                let v = drop_paths(HDROP(m.u.hGlobal.0));
+                ReleaseStgMedium(&mut m);
+                v
+            })
+        };
+        assert_eq!(got(&files).unwrap(), files);
+        assert_eq!(got(&[d.join("gone.txt"), files[1].clone()]).unwrap(), files[1..]);
+        assert!(got(&[d.join("gone.txt")]).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn a_copied_picture_becomes_a_png() {
+        let _ = unsafe { OleInitialize(None) };
+        // Two by one, 32 bits: blue, then red.
+        let mut dib: Vec<u8> = [40i32, 2, 1, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        dib.extend([255, 0, 0, 0, 0, 0, 255, 0]);
+        let f = picture_file(&dib).unwrap();
+        let i = decode_image(&std::fs::read(&f).unwrap(), 100).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!((i.w, i.h, &i.px[..]), (2, 1, &[255, 0, 0, 255, 0, 0, 255, 255][..]));
+        assert!(picture_file(b"nonsense").is_none());
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 

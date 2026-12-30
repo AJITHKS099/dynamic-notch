@@ -2,7 +2,7 @@
 //! so rain in the morning falls through a morning sky. Each is a pure function of time.
 //! The lake and the weather are shaders, in `scenes/scenes.hlsl`.
 
-use super::season::{motion_allowed, rnd, spread};
+use super::season::{rnd, still, spread};
 use super::*;
 use crate::gfx::{Scene, Shown};
 use crate::anim::smooth;
@@ -50,8 +50,7 @@ fn course(m: i32, (rise, set): (i32, i32)) -> (f32, f32) {
 
 /// Seconds for the scenes; stands still when Windows' animations are off or the battery is low.
 fn beat(cx: &mut Cx, fps: f32) -> f32 {
-    let low = cx.s.sys.battery.is_some_and(|(p, ac)| !ac && p <= 20);
-    if low || !motion_allowed() {
+    if still(cx).is_some() {
         return 5.2;
     }
     let c = 1.0 / fps;

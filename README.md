@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.4.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
+**Version 1.5.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -44,6 +44,11 @@ To update, use Settings > Updates: a blue dot on the gear means a new version is
 - **Reminders** are typed in plain words, such as "call mum at 6 pm", "stretch in 20 min" or "stand-up every weekday at 9:30 am". They are in the Widgets tab: press the round middle button twice.
 - **OBS timer:** in OBS, turn on Tools > WebSocket Server Settings > Enable WebSocket server. The port and password are read from OBS's own settings on the same PC.
 - **PC stats** need no other program: processor, graphics and memory use come from Windows. Temperatures show where the PC shares them. The processor's comes from the mainboard's heat sensor, so it is approximate. If the Argus task manager is installed and open, its more exact values are used.
+- **Fans:** the PC stats page can switch the fan mode where the PC offers a way: Acer Predator and Nitro, ASUS, Lenovo Legion, HP Omen and Victus, or the PredatorRS service. Windows may ask for permission at each change. Only the PredatorRS way has been tried on a real PC so far. Other PCs do not show the switch.
+- **Drag onto a website or app:** pull a file from the shelf, or copied files and pictures from the clipboard tab, and drop them where they should go. The notch closes by itself on the way. A copied picture is written to the temporary folder as a PNG for this, and removed after an hour.
+- **Zip:** the box button on the shelf packs everything there into one ZIP file in Downloads.
+- **Over a web browser** the slit lets clicks through to the tabs, and opens after the mouse has rested on it for two seconds.
+- **Frame rate and moving scenes** are in Settings. Scenes stand still when Windows' animation effects are off or the battery is low, unless you choose "Always move".
 - **Tabs:** in Settings, click a tab to hide or show it and drag it to another place.
 - **Messages from other apps** can slide out of the closed notch. This is off until you switch it on in Settings, where you can also choose to show only the app's name. Click one to open its app, right-click to put it away. They stay quiet during Focus, and Windows still shows its own.
 - **Bluetooth battery:** when a headset, mouse or keyboard connects, the notch shows its battery level, if the device tells Windows. The Bluetooth list shows it too.

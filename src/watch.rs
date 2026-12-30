@@ -26,8 +26,42 @@ pub enum Chore {
 }
 
 /// A fullscreen game, video or presentation has the screen to itself.
-fn fullscreen() -> bool {
-    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&s))
+fn fullscreen(was: bool) -> bool {
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) => true,
+        // Windows also says "busy" for see-through overlays as large as the screen, such as NVIDIA's, which stay
+        // there all day. So look for a window that really fills it.
+        Ok(QUNS_BUSY) => match behind() {
+            Ok(h) => h.is_some_and(fills),
+            Err(()) => was,
+        },
+        _ => false,
+    }
+}
+/// Does this window take up the whole main screen?
+fn fills(h: HWND) -> bool {
+    unsafe {
+        let s = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+        let mut r = RECT::default();
+        // The desktop itself fills it too.
+        GetWindowRect(h, &mut r).is_ok() && h != GetShellWindow() && !["Progman", "WorkerW"].contains(&class(h).as_str()) && covering(r, s, IsZoomed(h).as_bool() && GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0)
+    }
+}
+/// A maximized window with a title bar sticks out a little on every side; it can cover the screen when the taskbar hides itself.
+fn covering(r: RECT, s: RECT, titled: bool) -> bool {
+    let all = r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom;
+    all && !(titled && r.left < s.left && r.top < s.top)
+}
+fn class(h: HWND) -> String {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) } as usize;
+    String::from_utf16_lossy(&b[..n])
+}
+/// Overlays that lie over everything without being in the way. They do not always say so in their style.
+fn overlay(h: HWND) -> bool {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
+    class(h) == "CEF-OSC-WIDGET" || String::from_utf16_lossy(&b[..n]).starts_with("NVIDIA GeForce Overlay")
 }
 
 /// The window seen behind the notch. One buried under other windows does not count. None when there is only the
@@ -63,30 +97,69 @@ fn covers(h: HWND, at: POINT) -> bool {
         // Windows on other virtual desktops and suspended store apps are "cloaked".
         let mut cloak = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloak as *mut _ as _, 4);
-        cloak == 0
+        cloak == 0 && !overlay(h)
     }
 }
 /// Is that window maximized or snapped to part of the screen?
-fn maximized(was: bool) -> bool {
-    match behind() {
-        // "Arranged" is Windows' word for snapped: halves, thirds and quarters of the screen.
-        Ok(h) => h.is_some_and(|h| unsafe { IsZoomed(h) }.as_bool() || arranged(h)),
-        Err(()) => was,
+fn maximized(h: HWND) -> bool {
+    // "Arranged" is Windows' word for snapped: halves, thirds and quarters of the screen.
+    unsafe { IsZoomed(h) }.as_bool() || arranged(h) || {
+        // Apps that put themselves back where they were are neither, though they fill half the screen all the same.
+        let (mut r, mut work) = (RECT::default(), RECT::default());
+        unsafe { GetWindowRect(h, &mut r).is_ok() && SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && tall(r, work) }
+    }
+}
+/// From the top edge down to the taskbar, or to the bottom where that hides itself.
+fn tall(r: RECT, work: RECT) -> bool {
+    r.top <= work.top + 2 && r.bottom >= work.bottom - 2
+}
+/// Is this program a web browser?
+fn browser(exe: &str) -> bool {
+    const ALL: [&str; 29] = [
+        "chrome", "msedge", "brave", "firefox", "opera", "opera_gx", "vivaldi", "arc", "zen", "librewolf", "waterfox", "floorp", "chromium", "thorium", "duckduckgo", "iexplore", "comet", "dia", "helium", "browser", "whale", "maxthon", "palemoon",
+        "sidekick", "ulaa", "mullvadbrowser", "seamonkey", "basilisk", "avastbrowser",
+    ];
+    let name = exe.rsplit('\\').next().unwrap_or("").to_lowercase();
+    ALL.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+}
+fn program(h: HWND) -> String {
+    use windows::Win32::System::Threading::*;
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let (mut b, mut n) = ([0u16; 600], 600);
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(p);
+        String::from_utf16_lossy(&b[..if ok { n as usize } else { 0 }])
     }
 }
 
 pub fn windows(hub: Arc<Hub>) {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut last = None;
     let mut slow = Instant::now() - Duration::from_secs(9);
     loop {
         let mut wake = false;
-        let m = maximized(hub.maximized.load(Relaxed));
-        wake |= hub.maximized.swap(m, Relaxed) != m;
+        if let Ok(h) = behind() {
+            if h != last {
+                // Asked once for each window that comes to the front.
+                last = h;
+                let b = h.is_some_and(|h| browser(&program(h)));
+                wake |= hub.browser.swap(b, Relaxed) != b;
+            }
+            let m = h.is_some_and(maximized);
+            wake |= hub.maximized.swap(m, Relaxed) != m;
+        }
         if slow.elapsed() > Duration::from_millis(700) {
             slow = Instant::now();
-            let f = fullscreen();
+            let f = fullscreen(hub.fullscreen.load(Relaxed));
             wake |= hub.fullscreen.swap(f, Relaxed) != f;
         }
+        // While clicks pass through the slit, so does the mouse, and Windows tells the notch nothing about it.
+        let mut p = POINT::default();
+        let near = hub.ghost.load(Relaxed) && unsafe { GetCursorPos(&mut p) }.is_ok() && hub.on_slit(p.x, p.y);
+        wake |= near;
         if wake {
             hub.wake();
         }
@@ -157,6 +230,78 @@ mod tests {
     use windows::Win32::Foundation::LPARAM;
 
     /// The same window as a full list from Windows gives, for whatever is on screen now.
+    /// Prints what the notch makes of the windows on screen now.
+    #[test]
+    #[ignore]
+    fn live_what_is_behind() {
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let h = behind().unwrap();
+        println!("behind: {:?}", h.map(|h| (program(h).rsplit('\\').next().unwrap_or("").to_string(), "slit", maximized(h), "browser", browser(&program(h)))));
+    }
+    #[test]
+    fn a_window_from_top_to_bottom_counts_as_snapped() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let (hidden, shown) = (r(0, 0, 1920, 1200), r(0, 0, 1920, 1140));
+        assert!(tall(r(951, 0, 1934, 1210), hidden), "Claude on the right half, restored rather than snapped");
+        assert!(tall(r(0, 0, 960, 1149), shown));
+        assert!(!tall(r(951, 0, 1934, 1000), hidden) && !tall(r(300, 40, 1500, 1210), hidden), "ordinary windows");
+    }
+    #[test]
+    fn knows_web_browsers() {
+        assert!(browser(r"C:\Program Files\Google\Chrome\Application\chrome.exe") && browser(r"D:\x\Brave.EXE") && browser("firefox.exe"));
+        assert!(!browser(r"C:\Windows\explorer.exe") && !browser(r"C:\chrome\Code.exe") && !browser(""));
+    }
+    #[test]
+    fn only_a_real_window_counts_as_fullscreen() {
+        let s = RECT { left: 0, top: 0, right: 1920, bottom: 1200 };
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        assert!(covering(s, s, false) && covering(s, s, true), "a film, a game");
+        assert!(!covering(r(-8, -8, 1928, 1208), s, true), "maximized, and the taskbar hides itself");
+        assert!(!covering(r(0, 0, 1920, 1152), s, false), "the taskbar shows");
+    }
+
+    /// Something like NVIDIA's overlay, but without its styles, must neither hide the notch nor count as a window.
+    #[test]
+    #[ignore]
+    fn live_a_screen_sized_overlay_is_ignored() {
+        use windows::core::w;
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            extern "system" fn proc(h: HWND, m: u32, w: windows::Win32::Foundation::WPARAM, l: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+                unsafe { DefWindowProcW(h, m, w, l) }
+            }
+            for (c, film) in [(w!("CEF-OSC-WIDGET"), false), (w!("SomeFilmPlayer"), true)] {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: c, ..Default::default() });
+                let before = behind();
+                let h = CreateWindowExW(WS_EX_TOPMOST, c, w!("test"), WS_POPUP, 0, 0, sw, sh, None, None, None, None).unwrap();
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                let mut seen = false;
+                for _ in 0..12 {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                    seen |= fullscreen(false);
+                }
+                let state = SHQueryUserNotificationState();
+                let now = behind();
+                DestroyWindow(h).unwrap();
+                let tell = |h: Option<HWND>| h.map(|h| (class(h), program(h).rsplit('\\').next().unwrap_or("").to_string(), fills(h), IsZoomed(h).as_bool()));
+                println!("{state:?}, hidden: {seen}, before {:?}, now {:?}", before.map(tell), now.map(tell));
+                assert_eq!(now == Ok(Some(h)), film);
+                if !film {
+                    assert_eq!(now, before);
+                    // Only what was there already may count, such as a film that is really playing.
+                    assert_eq!(seen, before.is_ok_and(|h| h.is_some_and(fills)));
+                } else if state.is_ok_and(|s| s == QUNS_BUSY) {
+                    assert!(seen);
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "looks at the open windows"]
     fn live_the_quick_walk_agrees_with_the_full_list() {

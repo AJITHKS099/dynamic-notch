@@ -51,6 +51,10 @@ pub struct Config {
     pub camera_off: bool,
     /// How warm the night light is, 0 to 1.
     pub warmth: f32,
+    /// How often moving things are redrawn: 0 with the screen, 1 the same but 60 a second on battery, 2 always 60, 3 always 30.
+    pub fps: usize,
+    /// Scenes move even when Windows' animations are off or the battery is low.
+    pub always_move: bool,
     /// Words that follow the song: 0 off, 1 in the panel, 2 on the closed notch too.
     pub lyrics: usize,
     /// Dim the screen at night: 0 off, 1 from sunset to sunrise, then the hours in `widgets::NIGHTS`.
@@ -106,6 +110,8 @@ impl Default for Config {
             mono: false,
             camera_off: false,
             warmth: 0.5,
+            fps: 0,
+            always_move: false,
             lyrics: 2,
             dim_at: 0,
             dim_by: 1,

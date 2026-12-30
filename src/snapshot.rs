@@ -75,6 +75,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     let (update, _j) = channel();
     let (notify, _k) = channel();
     let (battery, _l) = channel();
+    let (fans, _m) = channel();
     let files: Vec<PathBuf> = ["Sunset over sea.png", "Launch teaser.mp4", "Night drive.mp3", "Invoice-October.pdf", "Brand kit.zip", "Notes.docx"].iter().map(|n| dir.join("files").join(n)).collect();
     std::fs::create_dir_all(dir.join("files")).ok();
     for f in &files {
@@ -95,7 +96,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     cfg.todos = ["Send the invoice", "Book the dentist"].map(|t| Todo { text: t.into(), done: false }).into();
     cfg.snippets = vec![Snippet { name: "Home address".into(), text: "12 Long Street\nLeeds LS1 4AB".into() }];
     let g = Gfx::new(None, (WIN_W * zoom) as u32, (WIN_H * zoom) as u32, zoom)?;
-    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery }, cfg);
+    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery, fans }, cfg);
     for k in [
         Kind::Image(art.clone(), Arc::new(vec![]), (240, 240)),
         Kind::Colour("#FF2D55".into(), hex(0xFF2D55)),
@@ -131,6 +132,31 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         Ok(())
     };
     shot(&mut app, "00-idle")?;
+    // Every frame of opening and closing at 165 Hz, for measuring how steady the picture is.
+    #[cfg(debug_assertions)]
+    if let Ok(what) = std::env::var("NOTCH_MOTION") {
+        let slit = what.contains("slit");
+        app.view.tab = TABS.iter().map(|t| t.0).find(|t| what.starts_with(t.name())).unwrap_or(Tab::Music);
+        app.slit = slit;
+        app.settle();
+        let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join(format!("motion-{what}.raw")))?);
+        for i in 0..240 {
+            if i == 5 || i == 120 {
+                app.set_open(i == 5);
+            }
+            app.ui.dt = 1.0 / 165.0;
+            app.ui.g.begin(Frame::Whole)?;
+            app.draw();
+            let (w, h, px) = app.ui.g.end_and_read()?;
+            if i == 0 {
+                println!("{w}x{h}");
+            }
+            use std::io::Write;
+            // Green and coverage are enough.
+            f.write_all(&px.chunks_exact(4).flat_map(|p| [p[1], p[3]]).collect::<Vec<_>>())?;
+        }
+        return Ok(());
+    }
     // The clock with each festive scene, at a few moments.
     let media = hub.lock().media.take();
     hub.lock().sys.call = None;
@@ -238,6 +264,14 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     shot(&mut app, "10-Stats")?;
     app.view.timer = Some((250.0, 300.0));
     shot(&mut app, "10-Timer")?;
+    {
+        use crate::fans::{Fans, Maker};
+        for (n, maker, mode, rpm) in [("curve", Maker::Predator, Some(1), Some(4845)), ("laptop", Maker::Asus, None, None)] {
+            hub.lock().fans = Some(Fans { maker, mode, rpm, busy: false, failed: None });
+            shot(&mut app, &format!("10-Fans-{n}"))?;
+        }
+        hub.lock().fans = None;
+    }
     app.view.timer = None;
     use crate::remind::{now, Reminder, Repeat};
     let mk = |t: &str, d: i64, repeat| Reminder { text: t.into(), at: now() + d, due: now() + d, repeat };

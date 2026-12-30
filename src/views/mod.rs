@@ -124,7 +124,10 @@ pub fn landing(c: &Config, now: Tab) -> Tab {
 }
 
 pub enum Action {
-    Drag(PathBuf),
+    /// Drag these files out to another app.
+    Drag(Vec<PathBuf>),
+    /// The same for a copied picture, as the clipboard keeps it.
+    DragPicture(std::sync::Arc<Vec<u8>>),
     Pick(Pick),
     Open(String),
     Screenshot,
@@ -138,8 +141,15 @@ pub enum Action {
     /// The answer to whether a log may be kept, and sent.
     Log(bool, bool),
     ShowLog,
+    /// Pack these into one file.
+    Zip(Vec<PathBuf>),
     Collapse,
     Quit,
+}
+
+/// The mouse went down on this and has moved on since: it is being dragged.
+pub fn pulled(cx: &Cx, h: &crate::ui::Hit) -> bool {
+    h.held && cx.ui.inp.down && (cx.ui.inp.x - cx.v.press.0).hypot(cx.ui.inp.y - cx.v.press.1) > 9.0
 }
 
 /// What the views remember between frames.

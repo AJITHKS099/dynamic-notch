@@ -115,7 +115,17 @@ pub fn draw(cx: &mut Cx) {
             cx.ui.g.text(&corner, r(b.x + 120.0, b.y, 73.0, 41.0), T20, FG.a(0.9), Al::R);
         }
         content(cx, &kind, b);
-        if h.clicked && !used {
+        let pulled = pulled(cx, &h);
+        let files = match &kind {
+            _ if !pulled => None,
+            Kind::Files(v) => Some(Action::Drag(v.clone())),
+            Kind::Path(p) => Some(PathBuf::from(p.trim().trim_matches('"'))).filter(|p| p.exists()).map(|p| Action::Drag(vec![p])),
+            Kind::Image(_, d, _) => Some(Action::DragPicture(d.clone())),
+            _ => None,
+        };
+        if let Some(a) = files {
+            cx.act.push(a);
+        } else if h.clicked && !used {
             cx.v.copied = Some((i, cx.ui.now));
             cx.act.push(Action::Copy(kind));
         }

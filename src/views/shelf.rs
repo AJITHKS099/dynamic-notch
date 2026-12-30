@@ -1,6 +1,7 @@
 //! Files parked on the island.
 
 use super::*;
+use crate::pack::Pack;
 use std::path::Path;
 
 /// "Sunset over the bay.png" becomes "Sunset....png" so the type stays visible.
@@ -128,22 +129,28 @@ pub fn draw(cx: &mut Cx) {
     let n = files.len();
     cx.ui.g.text("Shelf", r(33.0, 52.0, 90.0, 34.0), St(24.0, 500, false), FG, Al::L);
     let count = if n == 1 { "· 1 file".into() } else { format!("· {n} files") };
-    cx.ui.g.text(&count, r(104.0, 53.0, 118.0, 34.0), T21, FG, Al::L);
+    let (count, col) = match cx.s.pack {
+        Pack::Busy(p) => (format!("· zip {}%", (p * 100.0) as i32), FG),
+        Pack::Failed(t) if t.elapsed().as_secs() < 5 => ("· zip failed".into(), RED),
+        _ => (count, FG),
+    };
+    cx.ui.g.text(&count, r(104.0, 53.0, 112.0, 34.0), T21, col, Al::L);
     let (bg, fg) = if n > 0 { (FG, DARK) } else { (hex(0x3A3A3A), DIM) };
-    if n > 0 && cx.ui.button(("browse", 0), r(226.0, 46.0, 132.0, 45.0), icons::FOLDER, "Browse", hex(0x2C2C2C), FG) {
+    if n > 0 && cx.ui.button(("browse", 0), r(218.0, 46.0, 126.0, 45.0), icons::FOLDER, "Browse", hex(0x2C2C2C), FG) {
         cx.act.push(Action::Pick(Pick::Shelf));
     }
-    if cx.ui.button(("send", 0), r(368.0, 46.0, 114.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
+    if cx.ui.button(("send", 0), r(352.0, 46.0, 108.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
         cx.act.push(Action::Share(files.iter().filter(|f| f.is_file()).cloned().collect()));
     }
-    if cx.ui.button(("receive", 0), r(492.0, 46.0, 136.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
+    if cx.ui.button(("receive", 0), r(468.0, 46.0, 132.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
         cx.act.push(Action::Share(vec![]));
     }
-    for (i, icon) in [icons::UPLOAD, icons::TRASH].into_iter().enumerate() {
-        if cx.ui.icon_button(("shelfbtn", i), 655.0 + 45.0 * i as f32, 68.0, icon, 25.0) {
+    for (i, icon) in [icons::ARCHIVE, icons::UPLOAD, icons::TRASH].into_iter().enumerate() {
+        if cx.ui.icon_button(("shelfbtn", i), 626.0 + 40.0 * i as f32, 68.0, icon, 25.0) {
             match i {
-                0 if n > 0 => cx.act.push(Action::Pick(Pick::SaveTo)),
-                1 => cx.c.shelf.clear(),
+                0 if n > 0 => cx.act.push(Action::Zip(files.clone())),
+                1 if n > 0 => cx.act.push(Action::Pick(Pick::SaveTo)),
+                2 => cx.c.shelf.clear(),
                 _ => {}
             }
         }
@@ -187,9 +194,8 @@ pub fn draw(cx: &mut Cx) {
                 (del, gone) = (true, Some(i));
             }
         }
-        let moved = (cx.ui.inp.x - cx.v.press.0).hypot(cx.ui.inp.y - cx.v.press.1);
-        if h.held && cx.ui.inp.down && moved > 9.0 {
-            cx.act.push(Action::Drag(p.clone()));
+        if pulled(cx, &h) {
+            cx.act.push(Action::Drag(vec![p.clone()]));
         } else if h.clicked && !del {
             cx.act.push(Action::Open(p.to_string_lossy().into_owned()));
         }

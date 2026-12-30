@@ -15,6 +15,8 @@ pub const WIN_W: f32 = 900.0;
 pub const WIN_H: f32 = 640.0;
 
 /// 0 for the slit, 1 at the closed notch's height and above.
+/// How far down the mouse counts as resting on the slit over a browser.
+pub const SLIT_REACH: f32 = 10.0;
 fn full(h: f32) -> f32 {
     ((h - SLIT_H) / (IDLE_H - SLIT_H)).clamp(0.0, 1.0)
 }
@@ -34,6 +36,8 @@ pub struct App {
     over: f32,
     /// A window is maximized: the closed island is a thin slit.
     pub slit: bool,
+    /// That window is a web browser, whose tabs lie right under the slit.
+    pub browser: bool,
     /// Visibility of the closed notch's contents.
     idle: f32,
     resting: bool,
@@ -54,7 +58,7 @@ pub struct App {
 impl App {
     pub fn new(g: Gfx, hub: Arc<Hub>, cmd: Cmds, cfg: Config) -> App {
         let ui = Ui::new(g, views::themes(cfg.surface));
-        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
+        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
     }
 
     /// Where a shape of this height sits: a floating island tucks closer to the edge as a slit.
@@ -324,8 +328,6 @@ impl App {
         let fade = smooth(0.0, 1.0, self.fade);
         // Coming in, new content rises a little into place.
         let rise = if self.shown == self.view.tab { (1.0 - fade) * 7.0 } else { 0.0 };
-        // The panel grows the last few percent with the shape.
-        let zoom = 0.95 + 0.05 * smooth(0.2, 1.0, p);
         let over = self.over;
         let mouse = self.ui.inp;
         if self.view.settings || over > 0.5 {
@@ -336,7 +338,8 @@ impl App {
         }
         let mut cx = Cx { ui: &mut self.ui, s: &mut shared, c: &mut self.cfg, v: &mut self.view, cmd: &self.cmd, act: &mut act };
         if open_a > 0.0 {
-            // Content keeps its final size and is revealed by the growing shape.
+            // Content keeps its final size and place, and is revealed by the growing shape. Scaling it as well made
+            // thin lines and letters shimmer.
             let x0 = WIN_W / 2.0 - W / 2.0;
             // At rest only a full-bleed picture still needs masking to the outline.
             let mask = gliding || open_a < 1.0 || (tab == Tab::Music && cx.c.art_backdrop) || cx.ui.fade(("backdrop", 0), false, 0.0) > 0.0;
@@ -353,7 +356,6 @@ impl App {
                 cx.ui.inp = Input { x: -9999.0, y: -9999.0, ..Default::default() };
             }
             views::backdrop(&mut cx, self.h.x, tab);
-            cx.ui.g.turn(0.0, zoom, W / 2.0, 0.0);
             views::header(&mut cx);
             if fade < 1.0 {
                 cx.ui.g.layer(None, r(0.0, 0.0, W, b.h.max(400.0) + 40.0), fade);
@@ -364,7 +366,6 @@ impl App {
                 cx.ui.g.pop();
                 cx.ui.g.unlayer();
             }
-            cx.ui.g.pop();
             cx.ui.inp = keep;
             cx.ui.leave(x0, b.y);
             if mask {
@@ -484,8 +485,22 @@ impl App {
         act
     }
 
+    /// Half the width in which the mouse counts as resting on the slit.
+    pub fn slit_reach(&self) -> f32 {
+        self.w.target / 2.0 + 4.0
+    }
+
+    /// Near enough to the slit to be still resting on it. Hands are not steady, and the slit is only a few pixels high.
+    pub fn around(&self, x: f32, y: f32) -> bool {
+        (x - WIN_W / 2.0).abs() < self.slit_reach() + 20.0 && (-5.0..SLIT_REACH + 8.0).contains(&y)
+    }
+
     /// True when (x, y) in window design units is over the island or its settings card.
     pub fn over(&self, x: f32, y: f32) -> bool {
+        if self.slit && self.browser && !self.open && !self.noting() {
+            // Tight, because the tabs are right there.
+            return (x - WIN_W / 2.0).abs() < self.slit_reach() && (-5.0..SLIT_REACH).contains(&y);
+        }
         let t = self.box_of(self.w.target, self.h.target);
         let b = self.box_of(self.w.x, self.h.x).union(&t);
         let grown = r(b.x - 14.0, -5.0, b.w + 28.0, b.y + b.h + 19.0);
@@ -511,19 +526,20 @@ fn dusk(state: &mut (Option<bool>, (usize, usize), bool), set: (usize, usize), n
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::widgets::DIMS;
 
     #[test]
     fn night_dimming_acts_only_when_something_changes() {
         let mut s = (None, (0, 0), false);
         assert_eq!(dusk(&mut s, (2, 1), false), None, "started by day");
-        assert_eq!(dusk(&mut s, (2, 1), true), Some((0.6, true)), "evening, slowly");
+        assert_eq!(dusk(&mut s, (2, 1), true), Some((DIMS[1], true)), "evening, slowly");
         assert_eq!(dusk(&mut s, (2, 1), true), None, "own changes stand");
-        assert_eq!(dusk(&mut s, (2, 2), true), Some((0.9, false)), "chosen in the settings, at once");
+        assert_eq!(dusk(&mut s, (2, 2), true), Some((DIMS[2], false)), "chosen in the settings, at once");
         assert_eq!(dusk(&mut s, (2, 2), false), Some((0.0, true)), "morning");
         assert_eq!(dusk(&mut s, (2, 2), false), None);
         dusk(&mut s, (2, 2), true);
         assert_eq!(dusk(&mut s, (0, 2), false), Some((0.0, false)), "switched off at night");
         let mut s = (None, (0, 0), false);
-        assert_eq!(dusk(&mut s, (2, 1), true), Some((0.6, false)), "started at night");
+        assert_eq!(dusk(&mut s, (2, 1), true), Some((DIMS[1], false)), "started at night");
     }
 }

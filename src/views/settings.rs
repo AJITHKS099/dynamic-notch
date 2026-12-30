@@ -60,6 +60,14 @@ pub fn overlay(cx: &mut Cx) {
     if let Some(i) = row(cx, view, &mut y, 9, "Keep one on", "Shows this scene every day instead.", &SCENE_NAMES, c.decor.wrapping_sub(2)) {
         cx.c.decor = i + 2;
     }
+    let about = season::still(cx).unwrap_or("The festive scenes, the sky and the weather.");
+    if let Some(i) = row(cx, view, &mut y, 20, "Moving scenes", about, &["Follow Windows and battery", "Always move"], c.always_move as usize) {
+        cx.c.always_move = i == 1;
+    }
+    if let Some(i) = row(cx, view, &mut y, 21, "Frame rate", "Fewer frames use less power. As the screen is the smoothest.", &["As the screen", "60 on battery", "60 fps", "30 fps"], c.fps) {
+        cx.c.fps = i;
+        crate::log::count("frame rate setting", i as i64);
+    }
     country(cx, view, &mut y);
     if let Some(i) = row(cx, view, &mut y, 4, "Size", "How large the notch and its text are.", &SIZES, c.size) {
         cx.c.size = i;

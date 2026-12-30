@@ -16,8 +16,18 @@ fn chosen(decor: usize, today: Option<Fest>) -> Option<Scene> {
     }
 }
 
+/// Why the scenes stand still, if they do.
+pub fn still(cx: &Cx) -> Option<&'static str> {
+    if cx.c.always_move {
+        return None;
+    }
+    if cx.s.sys.battery.is_some_and(|(p, ac)| !ac && p <= 20) {
+        return Some("Standing still now to save the battery.");
+    }
+    (!motion_allowed()).then_some("Standing still now, because Windows' own animation effects are off.")
+}
 /// Windows' own "Animation effects" switch.
-pub fn motion_allowed() -> bool {
+fn motion_allowed() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let mut on = windows::core::BOOL(1);
     let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
@@ -26,8 +36,7 @@ pub fn motion_allowed() -> bool {
 
 pub fn season(cx: &mut Cx, b: R) {
     let Some(s) = chosen(cx.c.decor, cx.s.fest.now).filter(|_| b.w > 50.0) else { return };
-    let low = cx.s.sys.battery.is_some_and(|(p, ac)| !ac && p <= 20);
-    let still = low || !motion_allowed();
+    let still = still(cx).is_some();
     let t = if still { 5.2 } else { (cx.ui.now % 7200.0) as f32 };
     if !still {
         cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins) { 1.0 / 41.0 } else { 1.0 / 33.0 };

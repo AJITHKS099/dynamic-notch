@@ -3,7 +3,7 @@
 use crate::gfx::{Col, Img};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
@@ -124,6 +124,9 @@ pub struct Shared {
     pub notices: std::collections::VecDeque<crate::notify::Notice>,
     /// Why no messages arrive although they are wanted.
     pub silent: Option<crate::notify::Why>,
+    /// None where no way to set the fans was found.
+    pub fans: Option<crate::fans::Fans>,
+    pub pack: crate::pack::Pack,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -181,6 +184,8 @@ pub struct Cmds {
     pub notify: Sender<usize>,
     /// Whether to say so when a Bluetooth device connects.
     pub battery: Sender<bool>,
+    /// A fan mode, by its place in the list.
+    pub fans: Sender<usize>,
 }
 
 /// Which costly readings are on screen right now.
@@ -198,6 +203,12 @@ pub struct Hub {
     pub hwnd: AtomicIsize,
     pub maximized: AtomicBool,
     pub fullscreen: AtomicBool,
+    /// The window behind the notch is a web browser.
+    pub browser: AtomicBool,
+    /// The slit lets clicks through to that browser.
+    pub ghost: AtomicBool,
+    /// Where the slit is on the screen: left, right and bottom.
+    pub slit: [AtomicI32; 3],
     /// Counts the changes in `wants`, for workers that sleep until there is one.
     turns: Mutex<u32>,
     turn: Condvar,
@@ -205,10 +216,23 @@ pub struct Hub {
 
 impl Hub {
     pub fn new() -> Arc<Hub> {
-        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), ghost: AtomicBool::new(false), slit: Default::default(), turns: Mutex::new(0), turn: Condvar::new() })
     }
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn on_slit(&self, x: i32, y: i32) -> bool {
+        let [l, r, b] = [0, 1, 2].map(|i| self.slit[i].load(Ordering::Relaxed));
+        (l..r).contains(&x) && y < b
+    }
+    /// Nothing is on screen: every costly reading stops.
+    pub fn quiet(&self) -> bool {
+        let w = &self.wants;
+        let any = [&w.mic_level, &w.stats, &w.spectrum, &w.agents].into_iter().fold(false, |t, a| a.swap(false, Ordering::Relaxed) | t);
+        if any {
+            self.turned();
+        }
+        any
     }
     /// Tells sleeping workers that something else is wanted now.
     pub fn turned(&self) {

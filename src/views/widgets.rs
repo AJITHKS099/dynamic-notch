@@ -70,7 +70,7 @@ fn here(s: &Shared, pretend: Option<i32>) -> (i32, (i32, i32)) {
 /// The hours to choose from for dimming at night.
 pub const NIGHTS: [(i32, i32); 2] = [(21, 7), (23, 7)];
 /// How far below the screen's minimum: a little, medium, a lot.
-pub const DIMS: [f32; 3] = [0.3, 0.6, 0.9];
+pub const DIMS: [f32; 3] = [0.207, 0.415, 0.622];
 
 fn within(m: i32, (from, to): (i32, i32)) -> bool {
     m >= from || m < to
@@ -290,11 +290,14 @@ fn stats(cx: &mut Cx) {
     let b = r(30.0, 52.0, 337.0, 283.0);
     cx.card(b);
     let s = cx.s.stats.clone();
+    let fans = cx.s.fans.clone();
+    // The fans take the space below, so the bars move closer together.
+    let gap = if fans.is_some() { 50.0 } else { 64.0 };
     cx.ui.g.icon(icons::CPU, 64.0, 82.0, 23.0, FG);
     cx.ui.g.text("PC stats", r(86.0, 64.0, 140.0, 36.0), T21M, FG, Al::L);
     cx.ui.g.text(if s.argus { "Argus" } else { "Windows" }, r(230.0, 64.0, 115.0, 36.0), T19, DIM, Al::R);
     for (i, (name, v, t, col)) in [("CPU", s.cpu, s.cpu_temp, 0x5AA9FF), ("GPU", s.gpu, s.gpu_temp, 0xB58CFF), ("RAM", s.ram, None, 0x35E065)].into_iter().enumerate() {
-        let y = 116.0 + i as f32 * 64.0;
+        let y = if fans.is_some() { 106.0 } else { 116.0 } + i as f32 * gap;
         cx.ui.g.text(name, r(52.0, y, 80.0, 28.0), T21, FG, Al::L);
         let num = v.map_or("–".into(), |v| format!("{}%", v.round()));
         let num = match t {
@@ -302,7 +305,7 @@ fn stats(cx: &mut Cx) {
             None => num,
         };
         // Leaves room for the round button at the right edge.
-        let right = if i == 1 { 318.0 } else { 345.0 };
+        let right = if i == 1 || (i == 2 && fans.is_some()) { 318.0 } else { 345.0 };
         cx.ui.g.text(&num, r(right - 180.0, y, 180.0, 28.0), M20, FG, Al::R);
         let w = right - 52.0;
         cx.ui.g.rect(r(52.0, y + 34.0, w, 7.0), 3.5, FG.a(0.13));
@@ -318,6 +321,9 @@ fn stats(cx: &mut Cx) {
             cx.ui.g.rect(r(52.0, y + 34.0, (w * p).max(7.0), 7.0), 3.5, hex(col));
         }
     }
+    if let Some(f) = fans {
+        return fan_row(cx, f);
+    }
     // Many PCs keep the processor's temperature from ordinary programs.
     if s.argus || s.cpu.is_none() || s.cpu_temp.is_some() {
         return;
@@ -331,6 +337,34 @@ fn stats(cx: &mut Cx) {
         }
     } else {
         cx.ui.g.text("CPU temperature: not shared by this PC", line, St(17.0, 400, false), DIM, Al::L);
+    }
+}
+
+fn fan_row(cx: &mut Cx, f: crate::fans::Fans) {
+    let failed = f.failed.is_some();
+    let note = match f.rpm {
+        _ if failed => "not changed".into(),
+        _ if f.busy => "changing…".into(),
+        Some(n) => format!("{n} rpm"),
+        None => String::new(),
+    };
+    cx.ui.g.text("Fans", r(52.0, 258.0, 60.0, 28.0), T21, FG, Al::L);
+    cx.ui.g.text(&note, r(165.0, 258.0, 180.0, 28.0), if failed { T19 } else { M20 }, if failed { RED } else { FG }, Al::R);
+    let modes = f.maker.modes();
+    let w = 293.0 / modes.len() as f32;
+    cx.ui.g.rect(r(52.0, 290.0, 293.0, 34.0), 17.0, FG.a(0.09));
+    for (i, name) in modes.iter().enumerate() {
+        let b = r(52.0 + w * i as f32, 290.0, w, 34.0);
+        let h = cx.ui.hit(("fan", i), b);
+        let on = f.mode == Some(i);
+        if on || h.t > 0.0 {
+            cx.ui.g.rect(b.inset(3.0), 14.0, if on { FG } else { FG.a(0.12 * h.t) });
+        }
+        cx.ui.g.text(name, b, St(17.0, 500, false), if on { DARK } else { DIM.mix(FG, h.t) }, Al::C);
+        if h.clicked && !f.busy {
+            let _ = cx.cmd.fans.send(i);
+            crate::log::count("fan mode", i as i64);
+        }
     }
 }
 

@@ -8,6 +8,7 @@ mod battery;
 mod bright;
 mod camera;
 mod clipboard;
+mod fans;
 mod gfx;
 mod icons;
 mod install;
@@ -22,6 +23,7 @@ mod notify;
 mod obs;
 #[cfg(debug_assertions)]
 mod perf;
+mod pack;
 mod remind;
 mod sensors;
 mod shell;
@@ -83,6 +85,7 @@ thread_local!(static TEST: Cell<Option<POINT>> = const { Cell::new(None) });
 thread_local! {
     static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(vec![]) };
     static HAND: Cell<bool> = const { Cell::new(false) };
+    static STEP: Cell<Option<*mut dyn FnMut()>> = const { Cell::new(None) };
 }
 fn push(e: Ev) {
     EVENTS.with(|q| q.borrow_mut().push(e));
@@ -115,6 +118,13 @@ extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             } else if let Some(c) = char::from_u32(u as u32) {
                 push(Ev::Char(c));
+            }
+        }
+        // Only while something is dragged out: Windows runs the show then, and the notch still has to move.
+        WM_TIMER => {
+            if let Some(f) = STEP.take() {
+                unsafe { (*f)() };
+                STEP.set(Some(f));
             }
         }
         WM_CLIPBOARDUPDATE => push(Ev::Clip),
@@ -158,6 +168,60 @@ fn place(size: usize) -> (i32, i32, i32, i32, f32) {
     }
 }
 
+/// How many refreshes of the screen each frame stays, for the `fps` setting.
+fn pace(fps: usize, battery: bool, period: f32) -> u32 {
+    let most = match fps {
+        1 if battery => 60.0,
+        2 => 60.0,
+        3 => 30.0,
+        _ => return 1,
+    };
+    (1.0 / (period * most)).round().max(1.0) as u32
+}
+
+/// Lets the mouse through to whatever is under the window, or takes it again.
+fn pass(hwnd: HWND, on: bool) {
+    unsafe {
+        let was = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bits = (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { was | bits } else { was & !bits });
+        if on {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
+    }
+}
+
+/// The wait before the slit opens over a web browser, since the mouse passes there on its way to the tabs.
+#[derive(Default)]
+struct Rest {
+    since: Option<Instant>,
+    /// When the mouse slipped off.
+    off: Option<Instant>,
+    held: bool,
+}
+impl Rest {
+    const WAIT: Duration = Duration::from_secs(2);
+    /// `on` the slit, or at least `near` it, with a mouse button `down` or not. True once it has rested long enough.
+    fn tick(&mut self, now: Instant, on: bool, near: bool, down: bool) -> bool {
+        // Someone clicking there is busy with the browser, so the wait starts again.
+        let clicked = std::mem::replace(&mut self.held, down) && !down;
+        if near {
+            self.off = None;
+        } else if self.since.is_some() && now - *self.off.get_or_insert(now) > Duration::from_millis(300) {
+            (self.since, self.off) = (None, None);
+        }
+        if (on && self.since.is_none()) || (clicked && self.since.is_some()) {
+            // The mouse is noticed a moment after it arrives.
+            self.since = Some(now - Duration::from_millis(if clicked { 0 } else { 50 }));
+        }
+        let done = near && self.since.is_some_and(|t| now - t >= Self::WAIT);
+        if done {
+            *self = Rest::default();
+        }
+        done
+    }
+}
+
 /// Asks Windows to run this thread promptly and at full speed. Background apps are otherwise
 /// moved to slow cores, which shows up as stutter.
 fn prefer_smooth() {
@@ -188,6 +252,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--snapshot") {
         return snapshot::run(&PathBuf::from(args.get(2).cloned().unwrap_or("snapshots".into())), args.get(3).and_then(|z| z.parse().ok()).unwrap_or(1.0));
+    }
+    if args.get(1).is_some_and(|a| a == "--fans") {
+        let of = |i: usize| args.get(i).map_or("", |s| s.as_str());
+        std::process::exit(!fans::switch_here(of(2), of(3)) as i32);
     }
     if args.get(1).is_some_and(|a| a == "--camera") {
         let on = args.get(2).is_some_and(|a| a == "on");
@@ -238,6 +306,7 @@ fn run() -> Result<()> {
     let (update, r11) = channel();
     let (notify, r12) = channel();
     let (battery, r13) = channel();
+    let (fans, r14) = channel();
     // The names show up in debuggers and profilers.
     let go = |name: &str, f: Box<dyn FnOnce(std::sync::Arc<Hub>) + Send>| {
         let h = hub.clone();
@@ -255,6 +324,7 @@ fn run() -> Result<()> {
     go("update", Box::new(|h| update::run(h, r11)));
     go("notify", Box::new(|h| notify::run(h, r12)));
     go("battery", Box::new(|h| battery::run(h, r13)));
+    go("fans", Box::new(|h| fans::run(h, r14)));
     let _ = (update.send(update::Ask::Auto(cfg.auto_update)), notify.send(cfg.notices), battery.send(cfg.device_note));
     if std::env::args().any(|a| a == "--updated") {
         let n = notify::Notice { face: notify::Face::Own, title: "Dynamic Notch is up to date".into(), text: format!("Now version {}", env!("CARGO_PKG_VERSION")), open: None, at: Instant::now() };
@@ -273,7 +343,7 @@ fn run() -> Result<()> {
     if !cfg.city.is_empty() {
         let _ = ask.send(Ask::City(cfg.city.clone()));
     }
-    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery };
+    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, battery, fans };
     if cfg.night || cfg.mono {
         let _ = cmd.night.send(night::Look { night: cfg.night, warmth: cfg.warmth, mono: cfg.mono, dim: 0.0, slow: false });
     }
@@ -281,6 +351,7 @@ fn run() -> Result<()> {
     let mut app = App::new(gfx::Gfx::new(Some(hwnd), ww as u32, wh as u32, z)?, hub.clone(), cmd, cfg);
     app.view.autostart = shell::autostart();
     log::init(app.cfg.log, app.cfg.send);
+    shell::tidy_pictures(Duration::from_secs(3600));
     let (mut slow, mut worst, mut shown) = (0i64, 0f32, false);
     unsafe {
         let _ = AddClipboardFormatListener(hwnd);
@@ -318,11 +389,15 @@ fn run() -> Result<()> {
     let mut moved = false;
     // Whole frames drawn since anything but the scene changed. The screen cycles through three buffers.
     let mut same = 0;
+    // The slit over a web browser: clicks go to the browser until the notch opens.
+    let mut ghost = false;
+    let mut rest_on = Rest::default();
     loop {
+        app.ui.g.every = if moved { pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) } else { 1 };
         // Wait for something to do.
         let mut tick = false;
         if !dirty && !app.ui.moving && app.ui.live.is_none() {
-            let ms = if hover.is_some() || app.open { 16 } else { 500 };
+            let ms = if hover.is_some() || rest_on.since.is_some() || app.open { 16 } else { 500 };
             let ms = app.view.wake.map_or(ms, |t| ms.min(t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1));
             // A slow background scene draws on its own timer; anything else still wakes us at once.
             if app.ui.calm > 0.0 && !hidden {
@@ -377,10 +452,12 @@ fn run() -> Result<()> {
             dirty |= !(matches!(e, Ev::Move) && app.ui.live.is_some() && !app.ui.inp.down);
             match e {
                 Ev::Move => {
-                    if !app.open && hover.is_none() && inside && !app.noting() {
+                    if !ghost && !app.open && hover.is_none() && inside && !app.noting() {
                         hover = Some(Instant::now());
                     }
                 }
+                // Sent just before clicks began to pass through.
+                Ev::Down if ghost => {}
                 Ev::Down => {
                     app.ui.inp.pressed = true;
                     app.ui.inp.down = true;
@@ -457,6 +534,7 @@ fn run() -> Result<()> {
         }
         app.cfg.shelf.retain(|p| !gone.contains(p));
         let slit = hub.maximized.load(Relaxed);
+        app.browser = hub.browser.load(Relaxed);
         if slit != app.slit {
             app.slit = slit;
             dirty = true;
@@ -485,7 +563,23 @@ fn run() -> Result<()> {
             }
         }
 
-        // Open after a short rest on the notch, close shortly after leaving.
+        let now = app.slit && app.browser && !app.open && !hidden && !app.noting();
+        if now != ghost {
+            ghost = now;
+            pass(hwnd, ghost);
+            hub.ghost.store(ghost, Relaxed);
+            hover = None;
+            rest_on = Rest::default();
+        }
+        if ghost {
+            let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+            if rest_on.tick(Instant::now(), inside, app.around(app.ui.inp.x, app.ui.inp.y), down) {
+                app.visit();
+                hold = Instant::now();
+                dirty = true;
+            }
+        }
+        // Open after a rest on the notch, close shortly after leaving.
         if let Some(t) = hover {
             if !inside {
                 hover = None;
@@ -527,6 +621,10 @@ fn run() -> Result<()> {
         if f != hidden {
             hidden = f;
             app.set_open(false);
+            // Listening to a film for bars that nobody sees would only cost power. Drawing asks for it again.
+            if f && hub.quiet() {
+                let _ = app.cmd.audio.send(AudioCmd::Look);
+            }
             unsafe {
                 let _ = ShowWindow(hwnd, if f { SW_HIDE } else { SW_SHOWNOACTIVATE });
             }
@@ -626,7 +724,8 @@ fn run() -> Result<()> {
         moved = moving;
         if app.ui.calm > 0.0 && !moving {
             // Whole refreshes apart, counted from the start of this frame, in units of 100 ns.
-            let gap = (app.ui.calm / app.ui.g.period).round().max(1.0) * app.ui.g.period - last.elapsed().as_secs_f32();
+            let every = pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) as f32;
+            let gap = (app.ui.calm / app.ui.g.period).round().max(every) * app.ui.g.period - last.elapsed().as_secs_f32();
             let due = -((gap.max(0.001) * 1e7) as i64);
             let _ = unsafe { SetWaitableTimer(scene, &due, 0, None, None, false) };
         }
@@ -643,6 +742,12 @@ fn run() -> Result<()> {
         let rg = ((a.x * z).floor() as i32, (a.y * z).floor() as i32, ((a.x + a.w) * z).ceil() as i32, ((a.y + a.h) * z).ceil() as i32);
         if rg != region {
             region = rg;
+            // What the watcher needs to notice the mouse while it passes through.
+            let c = x + ww / 2;
+            let half = (app.slit_reach() * z).ceil() as i32;
+            for (at, v) in hub.slit.iter().zip([c - half, c + half, y + (app::SLIT_REACH * z).ceil() as i32]) {
+                at.store(v, Relaxed);
+            }
             // Windows owns the region afterwards. Clicks outside it reach whatever is behind.
             unsafe { SetWindowRgn(hwnd, Some(CreateRectRgn(rg.0, rg.1, rg.2, rg.3)), false) };
         }
@@ -663,11 +768,54 @@ fn run() -> Result<()> {
         for act in acts {
             dirty = true;
             match act {
-                Action::Drag(p) => {
+                Action::Drag(_) | Action::DragPicture(_) => {
+                    let files = match act {
+                        Action::Drag(v) => v,
+                        Action::DragPicture(d) => shell::picture_file(&d).into_iter().collect(),
+                        _ => vec![],
+                    };
+                    log::used("dragged out");
+                    let (mut out, mut at) = (false, Instant::now());
+                    let mut step = || {
+                        let mut p = POINT::default();
+                        let _ = unsafe { GetCursorPos(&mut p) };
+                        if !out && !app.over((p.x - x) as f32 / z, (p.y - y) as f32 / z) {
+                            // Out of the way, so that the whole page can take the file.
+                            out = true;
+                            app.set_open(false);
+                            pass(hwnd, true);
+                        } else if !out || !app.ui.moving {
+                            at = Instant::now();
+                            return;
+                        }
+                        app.ui.inp = ui::Input { x: -9999.0, y: -9999.0, ..Default::default() };
+                        app.ui.dt = at.elapsed().as_secs_f32().clamp(0.001, 0.05);
+                        at = Instant::now();
+                        app.ui.now = t0.elapsed().as_secs_f64();
+                        app.ui.g.every = 1;
+                        if app.ui.g.begin(gfx::Frame::Whole).is_ok() {
+                            app.draw();
+                            app.ui.g.end(true);
+                        }
+                    };
+                    let f: *mut dyn FnMut() = unsafe { std::mem::transmute(&mut step as &mut dyn FnMut()) };
+                    STEP.set(Some(f));
                     unsafe {
                         let _ = ReleaseCapture();
+                        SetTimer(Some(hwnd), 1, USER_TIMER_MINIMUM, None);
                     }
-                    shell::drag_out(hwnd, &p);
+                    shell::drag_out(hwnd, &files);
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), 1);
+                    }
+                    STEP.set(None);
+                    if out {
+                        pass(hwnd, false);
+                        ghost = false;
+                        hub.ghost.store(false, Relaxed);
+                    }
+                    // The notch saw its own file pass over it.
+                    EVENTS.with(|q| q.borrow_mut().retain(|e| !matches!(e, Ev::Drag(_))));
                     app.ui.inp.down = false;
                     app.ui.inp.released = true;
                     app.ui.end_frame();
@@ -696,6 +844,10 @@ fn run() -> Result<()> {
                     dirty = true;
                 }
                 Action::ShowLog => log::show(),
+                Action::Zip(v) => {
+                    log::used("shelf zip");
+                    pack::start(hub.clone(), v);
+                }
                 Action::Pick(w) => shell::pick(hub.clone(), w),
                 Action::Open(s) => {
                     let _ = app.cmd.chore.send(watch::Chore::Open(s));
@@ -746,6 +898,77 @@ fn run() -> Result<()> {
 mod tests {
     use super::step;
     const P: f32 = 1.0 / 165.0;
+    /// A window like the notch lets the mouse through while it stays in sight, and takes it again.
+    #[test]
+    #[ignore]
+    fn live_clicks_pass_through_and_the_picture_stays() {
+        use super::*;
+        unsafe {
+            let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            extern "system" fn plain(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+                unsafe { DefWindowProcW(h, m, wp, lp) }
+            }
+            let class = w!("NotchPassTest");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: class, ..Default::default() });
+            let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!("test"), WS_POPUP, 300, 300, 200, 100, None, None, None, None).unwrap();
+            let mut g = gfx::Gfx::new(Some(h), 200, 100, 1.0).unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            let mut look = |on: bool| {
+                pass(h, on);
+                for _ in 0..12 {
+                    g.begin(gfx::Frame::Whole).unwrap();
+                    g.rect(gfx::r(0.0, 0.0, 200.0, 100.0), 0.0, gfx::hex(0x3CC850));
+                    g.end(true);
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let dc = GetDC(None);
+                let c = GetPixel(dc, 400, 350).0;
+                ReleaseDC(None, dc);
+                (WindowFromPoint(POINT { x: 400, y: 350 }) == h, c)
+            };
+            let all = [look(false), look(true), look(false)];
+            DestroyWindow(h).unwrap();
+            println!("{all:x?}");
+            assert_eq!(all.map(|a| a.0), [true, false, true], "takes the mouse");
+            assert_eq!([all[1].1, all[2].1], [all[0].1; 2], "the picture stays");
+        }
+    }
+    #[test]
+    fn the_wait_over_a_browser_is_two_seconds() {
+        use super::*;
+        let t0 = Instant::now();
+        // Gives when it opens, in ms, for a mouse described by (on, near, down) at each moment.
+        let opens = |f: &dyn Fn(u64) -> (bool, bool, bool)| {
+            let mut r = Rest::default();
+            (0..6000).step_by(16).find(|&ms| {
+                let (on, near, down) = f(ms);
+                r.tick(t0 + Duration::from_millis(ms), on, near, down)
+            })
+        };
+        let two = |v: Option<u64>, from: u64| v.is_some_and(|v| (from + 1940..from + 2020).contains(&v));
+        assert!(two(opens(&|_| (true, true, false)), 0), "at rest");
+        assert!(two(opens(&|ms| (ms % 500 < 300, true, false)), 0), "trembling");
+        assert!(two(opens(&|ms| (!(900..1100).contains(&ms), !(900..1100).contains(&ms), false)), 0), "slipped off for a moment");
+        assert!(two(opens(&|ms| (!(500..1000).contains(&ms), !(500..1000).contains(&ms), false)), 1000), "really left and came back");
+        assert!(two(opens(&|ms| (true, true, (800..900).contains(&ms))), 900), "clicked a tab");
+        assert!(two(opens(&|_| (true, true, true)), 0), "bringing a file");
+        assert_eq!(opens(&|ms| (ms < 200, ms < 300, false)), None, "only passing");
+        assert_eq!(opens(&|_| (false, true, false)), None, "never on it");
+    }
+    #[test]
+    fn slower_frames_are_whole_refreshes() {
+        use super::pace;
+        assert_eq!([0, 1, 2, 3].map(|f| pace(f, false, P)), [1, 1, 3, 6], "165 Hz");
+        assert_eq!([0, 1, 2, 3].map(|f| pace(f, true, 1.0 / 60.0)), [1, 1, 1, 2], "60 Hz on battery");
+        assert_eq!([1, 3].map(|f| pace(f, true, 1.0 / 144.0)), [2, 5]);
+        for n in [3.0, 6.0] {
+            assert_eq!(step(P * n * 1.02, P, true), P * n);
+        }
+    }
     #[test]
     fn motion_advances_in_whole_refreshes() {
         assert_eq!(step(0.480, P, false), P, "idle time never leaks into an animation");

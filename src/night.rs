@@ -25,9 +25,9 @@ pub struct Look {
     pub slow: bool,
 }
 
-/// What is left of the picture. Never so little that the way back could not be found.
+/// What is left of the picture. Never nothing, and the brightness keys always bring it back.
 fn left(dim: f32) -> f32 {
-    1.0 - 0.65 * dim.clamp(0.0, 1.0)
+    1.0 - 0.94 * dim.clamp(0.0, 1.0)
 }
 
 /// How much red, green and blue remain. `s` fades the effect in; `warmth` runs 0 to 1.
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn the_dimmest_can_still_be_read() {
         assert_eq!(left(0.0), 1.0);
-        assert!(left(1.0) > 0.3 && left(9.0) == left(1.0));
+        assert!(left(1.0) > 0.05 && left(1.0) < 0.07 && left(9.0) == left(1.0));
     }
 
     /// Runs the real thing: dims, dims with black and white, and goes back to exactly as before.
