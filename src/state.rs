@@ -207,6 +207,8 @@ pub struct Hub {
     pub browser: AtomicBool,
     /// The slit lets clicks through to that browser.
     pub ghost: AtomicBool,
+    /// Nobody would notice if the notch were gone for a moment.
+    pub calm: AtomicBool,
     /// Where the slit is on the screen: left, right and bottom.
     pub slit: [AtomicI32; 3],
     /// Counts the changes in `wants`, for workers that sleep until there is one.
@@ -216,7 +218,7 @@ pub struct Hub {
 
 impl Hub {
     pub fn new() -> Arc<Hub> {
-        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), ghost: AtomicBool::new(false), slit: Default::default(), turns: Mutex::new(0), turn: Condvar::new() })
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), ghost: AtomicBool::new(false), calm: AtomicBool::new(false), slit: Default::default(), turns: Mutex::new(0), turn: Condvar::new() })
     }
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())

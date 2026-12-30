@@ -144,10 +144,11 @@ pub fn overlay(cx: &mut Cx) {
         State::Looking => "Looking\u{2026}",
         State::Newest => "This is the newest version.",
         State::Failed(e) => e,
-        _ => "New versions come from this app's page on GitHub. You decide when to install one.",
+        _ if c.auto_update => "Looks once a day, and installs new versions while you are away.",
+        _ => "Off: it neither looks nor installs until you ask.",
     };
-    let opts: &[&str] = if state.news() { &["Look once a day", "Only when I ask"] } else { &["Look once a day", "Only when I ask", "Check now"] };
-    match row(cx, view, &mut y, 17, "Updates", about, opts, !c.auto_update as usize) {
+    let opts: &[&str] = if state.news() { &["On", "Off"] } else { &["On", "Off", "Check now"] };
+    match row(cx, view, &mut y, 17, "Automatic updates", about, opts, !c.auto_update as usize) {
         Some(2) if state != State::Looking => {
             let _ = cx.cmd.update.send(Ask::Check);
         }
@@ -177,6 +178,7 @@ pub fn overlay(cx: &mut Cx) {
 /// A new version, first in the list for as long as there is one.
 fn news(cx: &mut Cx, view: R, y: &mut f32) {
     let (about, go) = match cx.s.update.clone() {
+        State::Ready(v) if cx.c.auto_update => (format!("Version {v} installs when you are away, or right now. Your settings stay."), format!("Update to {v}")),
         State::Ready(v) => (format!("Version {v} is ready. The notch closes for a moment; your settings stay."), format!("Update to {v}")),
         State::Getting(p) => ("Downloading from GitHub.".into(), format!("{:.0}%", p * 100.0)),
         State::Starting => ("Checked. The new version starts in a moment.".into(), "Installing\u{2026}".into()),
@@ -184,7 +186,7 @@ fn news(cx: &mut Cx, view: R, y: &mut f32) {
         _ => return,
     };
     let ready = matches!(cx.s.update, State::Ready(_) | State::Broken(_));
-    if row(cx, view, y, 20, "Update", &about, &[&go], 0).is_some() && ready {
+    if row(cx, view, y, 22, "Update", &about, &[&go], 0).is_some() && ready {
         crate::log::used("updated");
         cx.s.update = State::Getting(0.0);
         let _ = cx.cmd.update.send(Ask::Get);

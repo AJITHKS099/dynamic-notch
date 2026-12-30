@@ -42,7 +42,19 @@ fn known(id: &windows::core::GUID) -> Option<PathBuf> {
         s.map(PathBuf::from)
     }
 }
+/// A folder to install into for a trial that leaves Windows' own lists alone.
+#[cfg(debug_assertions)]
+fn trial() -> Option<PathBuf> {
+    std::env::var_os("ISLAND_HOME").map(PathBuf::from)
+}
+#[cfg(not(debug_assertions))]
+fn trial() -> Option<PathBuf> {
+    None
+}
 fn home() -> Option<PathBuf> {
+    if let Some(d) = trial() {
+        return Some(d);
+    }
     Some(known(&FOLDERID_UserProgramFiles)?.join("Dynamic Notch"))
 }
 fn shortcut() -> Option<PathBuf> {
@@ -125,6 +137,9 @@ fn put(me: &Path, dir: &Path, start: bool) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&tmp);
         say(&format!("Could not write to {}", dir.display()), e.to_string())
     })?;
+    if trial().is_some() {
+        return Ok(exe);
+    }
     let rest = || -> windows::core::Result<()> {
         let path = HSTRING::from(exe.as_path());
         unsafe {
@@ -180,12 +195,17 @@ pub fn install(silent: bool, by_app: bool) {
             }
             let _ = c.current_dir(&dir).spawn();
         }
-        Err(_) if silent => std::process::exit(1),
         Err(e) if by_app => {
             // The old version is still whole, so it goes on.
-            let _ = std::process::Command::new(dir.join(EXE)).current_dir(&dir).spawn();
-            alert(&format!("Dynamic Notch could not be updated.\n\n{e}"));
+            let from = std::env::args_os().skip_while(|a| a != "--from").nth(1).map(PathBuf::from).filter(|p| p.exists());
+            let old = from.unwrap_or(dir.join(EXE));
+            // Not from the install folder: that may be the very thing that is missing.
+            let _ = std::process::Command::new(&old).current_dir(old.parent().unwrap_or(&dir)).spawn();
+            if !silent {
+                alert(&format!("Dynamic Notch could not be updated.\n\n{e}"));
+            }
         }
+        Err(_) if silent => std::process::exit(1),
         Err(e) => alert(&e),
     }
 }

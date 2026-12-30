@@ -75,6 +75,14 @@ impl App {
         self.set_open(true);
     }
 
+    /// Nothing is going on that a restart would cut short or forget.
+    pub fn idle(&self) -> bool {
+        let v = &self.view;
+        let now = crate::remind::now();
+        let going = v.timer.is_some() || v.timer_rang.is_some() || v.share.is_some() || v.sending.is_some() || v.dim > 0.0 || self.note.is_some();
+        !self.open && !self.ui.moving && !going && !matches!(self.hub.lock().pack, crate::pack::Pack::Busy(_)) && !self.cfg.reminders.iter().any(|r| (now..now + 60).contains(&r.due))
+    }
+
     /// Only an empty slit is on screen: no clock, countdown or progress that could move on.
     pub fn bare(&self) -> bool {
         self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.note.is_none()

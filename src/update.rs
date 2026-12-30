@@ -1,5 +1,5 @@
-//! New versions from the project's releases on GitHub. Only the version is looked up by itself, once a day
-//! and unless switched off; nothing is downloaded or installed until the person asks.
+//! New versions from the project's releases on GitHub. Looks once a day and, unless switched off, installs what
+//! it finds while nobody is using the PC. The setup program closes the notch and starts the new one.
 
 use crate::state::*;
 use serde_json::Value;
@@ -15,10 +15,13 @@ const FILE: &str = "Dynamic-Notch-Setup.exe";
 const CAP: usize = 60_000_000;
 
 pub enum Ask {
-    /// Whether to look by itself.
+    /// Whether to look and install by itself.
     Auto(bool),
     Check,
+    /// The person wants it now.
     Get,
+    /// Nobody would notice the restart now.
+    Quietly,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -106,8 +109,22 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("dynamic-notch-update")
 }
 
+fn notes() -> PathBuf {
+    crate::store::dir().join("update.txt")
+}
+/// How often this version was tried without anyone asking, from the note about it.
+fn tries(note: &str, version: &str) -> u32 {
+    note.trim().split_once(' ').filter(|(v, _)| *v == version).and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+}
+/// A version that will not install must not restart the notch over and over: once a day, three times in all.
+fn worth_trying(note: &str, age: Option<Duration>, version: &str) -> bool {
+    let n = tries(note, version);
+    n == 0 || (n < 3 && age.is_some_and(|a| a > Duration::from_secs(23 * 3600)))
+}
+
 /// Downloads and checks the setup file, then hands over to it. It closes this program and starts the new one.
-fn get(hub: &Hub, r: &Release) -> Result<(), &'static str> {
+/// `quietly` when nobody asked: then it gives up if someone came back meanwhile, which is Ok(false).
+fn get(hub: &Hub, r: &Release, quietly: bool) -> Result<bool, &'static str> {
     let (host, port) = from("github.com");
     let mut shown = 0;
     let (status, b) = crate::net::fetch_file(host, port, &r.path, r.size + 1, &mut |n| {
@@ -124,15 +141,29 @@ fn get(hub: &Hub, r: &Release) -> Result<(), &'static str> {
     if b.len() != r.size || sha256(&b) != r.sha256 {
         return Err("The download was damaged, so it was not used.");
     }
+    if quietly {
+        if !hub.calm.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let n = tries(&std::fs::read_to_string(notes()).unwrap_or_default(), &r.version) + 1;
+        // Without the note nothing would stop it from trying for ever.
+        std::fs::write(notes(), format!("{} {n}", r.version)).map_err(|_| "The settings folder cannot be written to.")?;
+    }
     set(hub, State::Starting);
     let dir = folder();
     let exe = dir.join(FILE);
     let run = || {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(&exe, &b)?;
-        std::process::Command::new(&exe).arg("--update").current_dir(&dir).spawn()
+        let mut c = std::process::Command::new(&exe);
+        c.arg("--update");
+        if quietly {
+            c.arg("--silent");
+        }
+        // What to go back to should it fail.
+        c.arg("--from").arg(std::env::current_exe()?).current_dir(&dir).spawn()
     };
-    run().map(|_| ()).map_err(|_| "Windows did not start the new version's setup.")
+    run().map(|_| true).map_err(|_| "Windows did not start the new version's setup.")
 }
 
 fn set(hub: &Hub, s: State) {
@@ -161,9 +192,27 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Ask>) {
             Ok(Ask::Get) => {
                 if let Some(r) = &found {
                     set(&hub, State::Getting(0.0));
-                    if let Err(e) = get(&hub, r) {
+                    if let Err(e) = get(&hub, r, false) {
                         crate::log::fault("update", 0);
                         set(&hub, State::Broken(e));
+                    }
+                }
+                continue;
+            }
+            Ok(Ask::Quietly) => {
+                if let Some(r) = found.as_ref().filter(|_| auto) {
+                    let note = std::fs::read_to_string(notes()).unwrap_or_default();
+                    let age = std::fs::metadata(notes()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                    if worth_trying(&note, age, &r.version) {
+                        // Nobody asked, so a failure only leaves the button to press.
+                        match get(&hub, r, true) {
+                            Ok(true) => crate::log::used("updated by itself"),
+                            Ok(false) => set(&hub, State::Ready(r.version.clone())),
+                            Err(_) => {
+                                crate::log::fault("update", 1);
+                                set(&hub, State::Ready(r.version.clone()));
+                            }
+                        }
                     }
                 }
                 continue;
@@ -210,6 +259,18 @@ mod tests {
         assert!(newer(&answer("v2.0.0", "https://example.com/x.exe", sum.clone()), "1.3.0").is_err());
         assert!(newer(&answer("nightly", &ok, sum), "1.3.0").is_err());
         assert!(newer(&json!({ "message": "Not Found" }), "1.3.0").is_err());
+    }
+
+    #[test]
+    fn a_version_that_fails_is_not_tried_for_ever() {
+        let h = |n: u64| Some(Duration::from_secs(n * 3600));
+        assert!(worth_trying("", None, "1.6.0"), "never tried");
+        assert!(worth_trying("1.5.0 3", h(1), "1.6.0"), "another version");
+        assert!(!worth_trying("1.6.0 1", h(1), "1.6.0"), "just tried");
+        assert!(!worth_trying("1.6.0 1", None, "1.6.0"), "the clock went backwards");
+        assert!(worth_trying("1.6.0 1", h(24), "1.6.0"), "the next day");
+        assert!(!worth_trying("1.6.0 3", h(500), "1.6.0"), "enough");
+        assert_eq!((tries("1.6.0 2\n", "1.6.0"), tries("rubbish", "1.6.0")), (2, 0));
     }
 
     #[test]

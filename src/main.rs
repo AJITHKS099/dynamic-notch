@@ -191,6 +191,15 @@ fn pass(hwnd: HWND, on: bool) {
     }
 }
 
+/// How long mouse and keyboard must rest before the notch may restart for an update.
+const AWAY: Duration = Duration::from_secs(if cfg!(debug_assertions) { 2 } else { 120 });
+/// How long nobody has touched them.
+fn unused() -> Duration {
+    let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let ok = unsafe { GetLastInputInfo(&mut l) }.as_bool();
+    Duration::from_millis(if ok { unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(l.dwTime) as u64 } else { 0 })
+}
+
 /// The wait before the slit opens over a web browser, since the mouse passes there on its way to the tabs.
 #[derive(Default)]
 struct Rest {
@@ -392,6 +401,8 @@ fn run() -> Result<()> {
     // The slit over a web browser: clicks go to the browser until the notch opens.
     let mut ghost = false;
     let mut rest_on = Rest::default();
+    // When the update was last told that now is a good time.
+    let mut offered: Option<Instant> = None;
     loop {
         app.ui.g.every = if moved { pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) } else { 1 };
         // Wait for something to do.
@@ -638,6 +649,12 @@ fn run() -> Result<()> {
                 }
             }
             app.remind(hidden);
+            let calm = !hidden && app.idle() && unused() > AWAY;
+            hub.calm.store(calm, Relaxed);
+            if calm && app.cfg.auto_update && offered.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) && matches!(hub.lock().update, update::State::Ready(_)) {
+                offered = Some(Instant::now());
+                let _ = app.cmd.update.send(update::Ask::Quietly);
+            }
             // Not in the middle of a game or a film.
             if !hidden {
                 app.schedule();
@@ -649,6 +666,7 @@ fn run() -> Result<()> {
         }
         if app.open || app.ui.moving {
             used = Some(Instant::now());
+            hub.calm.store(false, Relaxed);
         } else if used.is_some_and(|t| t.elapsed() > rest) {
             (used, rest) = (None, Duration::from_secs(120));
             app.ui.g.trim();

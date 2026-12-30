@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.5.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
+**Version 1.6.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -37,7 +37,7 @@ These pictures use sample content.
 2. Run it. No administrator is needed; it installs for the current user.
 3. The file is not signed, so Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
 
-To update, use Settings > Updates: a blue dot on the gear means a new version is ready, and one click downloads, checks and installs it. Running a newer setup file works too. To remove it, use Windows Settings > Apps. Add `--silent` to skip the questions.
+It updates itself: once a day it looks for a new version, and installs it while nobody is using the PC. Settings > Automatic updates switches that on or off, and has a button to look right away. Running a newer setup file works too. To remove it, use Windows Settings > Apps. Add `--silent` to skip the questions.
 
 ## Good to know
 
@@ -61,7 +61,7 @@ There is no account and no tracking. These are the only things that leave the PC
 
 - **Lyrics:** the title and artist of what is playing go to [lrclib.net](https://lrclib.net), including videos in a browser. Turn this off on the Music tab or in Settings.
 - **Weather:** the city you type and its coordinates go to [Open-Meteo](https://open-meteo.com). Nothing is sent until you enter one.
-- **Updates:** once a day the app asks GitHub which version is the newest. Nothing about you or your PC is in that request, and nothing is downloaded until you click Update. Settings can switch the daily look off.
+- **Updates:** once a day the app asks GitHub which version is the newest. Nothing about you or your PC is in that request. A new version is downloaded from there, checked against GitHub's checksum and installed after two minutes without mouse or keyboard, never during a fullscreen app, a timer or a transfer. With "Automatic updates" off in Settings, it neither looks nor installs by itself.
 - **Wi-Fi passwords:** what you type goes to Windows, which keeps it with your other networks. The app does not store it.
 - **Phone sharing:** stays on your own network, on a random address that works only while sharing is on. It is plain HTTP, so use it on networks you trust.
 
