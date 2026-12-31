@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.8.0** · 64-bit Windows 10 and 11 · one 4 MB setup file
+**Version 1.8.1** · 64-bit Windows 10 and 11 · one 4 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -13,7 +13,7 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 | Music | What is playing in any app, with controls, seek bar, visualizer and synced lyrics |
 | Web | Your favourite sites, one click away in your own browser |
 | AI agents | Claude Code, Codex and Antigravity tasks: which need you, which are working, which are done. The closed notch says when one finishes or needs your input |
-| Shelf | Park files by dropping them or with Browse, drag them out again, send them to a phone or receive from one by QR code, or send them to another PC on the same network |
+| Shelf | Park files and whole folders by dropping them or with Browse, drag them out again, send them to a phone or receive from one by QR code, or send them to another PC on the same network |
 | Microphone and camera | White when apps may use them, green while one does, red when muted or blocked |
 | Clipboard | History of text, links, pictures and files, plus saved snippets |
 | Widgets | Clock over a lake lit by the real sun and moon, to-do, weather, battery, PC stats, timer and reminders |
@@ -49,6 +49,8 @@ It updates itself: once a day it looks for a new version, and installs it while 
 - **PC stats** need no other program: processor, graphics and memory use come from Windows. Temperatures show where the PC shares them. The processor's comes from the mainboard's heat sensor, so it is approximate. If the Argus task manager is installed and open, its more exact values are used.
 - **Fans:** the PC stats page can switch the fan mode where the PC offers a way: Acer Predator and Nitro, ASUS, Lenovo Legion, HP Omen and Victus, or the PredatorRS service. Windows may ask for permission at each change. Only the PredatorRS way has been tried on a real PC so far. Other PCs do not show the switch. It is experimental and may not work on every laptop.
 - **Drag onto a website or app:** pull a file from the shelf, or copied files and pictures from the clipboard tab, and drop them where they should go. The notch closes by itself on the way. A copied picture is written to the temporary folder as a PNG for this, and removed after an hour.
+- **Browse** on the shelf opens a picker in the notch. A double click adds a file or a whole folder, a right click looks inside a folder, and single clicks choose several. The "Windows" button opens Windows' own file window instead.
+- **Folders** go to another PC as they are, with everything in them; both need 1.8.1 or later. A phone gets a folder as a ZIP file, made in the temporary folder and removed later.
 - **Zip:** the box button on the shelf packs everything there into one ZIP file in Downloads.
 - **Over a web browser** the slit is a notch while nothing is behind it. When a tab gets there, it comes off the screen's edge and becomes a floating island, so that the tabs stay in sight. Settings can keep it an island.
 - **Customize:** the settings card has a second page for how the notch looks and moves: colours, see-through, roundness, sizes, speed, how soon it opens and closes, and what the closed notch shows. The clock, battery level, camera icon, microphone icon and decoration can each be switched off. "Reset the look" puts it all back.

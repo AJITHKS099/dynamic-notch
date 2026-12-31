@@ -16,9 +16,6 @@ pub fn size(b: u64) -> String {
     let n = if u == 0 || v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
     format!("{n} {}", ["B", "KB", "MB", "GB", "TB"][u])
 }
-fn files(n: usize) -> String {
-    if n == 1 { "1 file".into() } else { format!("{n} files") }
-}
 fn screen(cx: &mut Cx, on: bool) {
     let b = r(46.0, 62.0, 196.0, 196.0);
     cx.ui.g.rect(b, 28.0, FG.a(0.06));
@@ -47,7 +44,7 @@ pub fn draw(cx: &mut Cx) {
     }
     if let Some(o) = cx.s.lan.offer.clone() {
         screen(cx, true);
-        cx.ui.g.text_fade(&format!("{} sends you {}", o.from, files(o.names.len())), TITLE, BIG, FG);
+        cx.ui.g.text_fade(&format!("{} sends you {}", o.from, shelf::amount(o.names.len() - o.folders, o.folders)), TITLE, BIG, FG);
         let mut names = o.names.iter().take(3).map(|n| shelf::short(n, 28)).collect::<Vec<_>>().join(", ");
         if o.names.len() > 3 {
             names += &format!(" and {} more", o.names.len() - 3);
@@ -75,7 +72,7 @@ pub fn draw(cx: &mut Cx) {
         };
         cx.ui.g.text_fade(&title, TITLE, BIG, FG);
         if moves.is_empty() {
-            cx.ui.g.para("The files go as soon as somebody accepts them there.", TEXT, T19, DIM);
+            cx.ui.g.para("It goes as soon as somebody accepts it there.", TEXT, T19, DIM);
         }
         shelf::rows(cx, &moves, 108.0);
         if moving || cx.s.lan.asking {
@@ -88,10 +85,14 @@ pub fn draw(cx: &mut Cx) {
         return back(cx, 404.0);
     }
 
-    let n = cx.c.shelf.iter().filter(|f| f.is_file()).count();
-    cx.ui.g.text("Computers on your network", r(33.0, 52.0, 330.0, 34.0), St(24.0, 500, false), FG, Al::L);
+    let n = cx.c.shelf.len();
+    let folders = cx.c.shelf.iter().filter(|f| shelf::is_dir(f)).count();
+    cx.ui.g.text("Computers nearby", r(33.0, 52.0, 300.0, 34.0), St(24.0, 500, false), FG, Al::L);
     if cx.ui.button(("lanback", 1), r(604.0, 46.0, 116.0, 45.0), icons::FOLDER, "Shelf", hex(0x2C2C2C), FG) {
         cx.v.lan = false;
+    }
+    if cx.ui.button(("lanadd", 0), r(350.0, 46.0, 116.0, 45.0), icons::PLUS, "Add", hex(0x2C2C2C), FG) {
+        return browse::show(cx);
     }
     if cx.ui.button(("lanoff", 0), r(474.0, 46.0, 122.0, 45.0), icons::LINK, "Turn off", hex(0x2C2C2C), FG) {
         cx.c.lan = false;
@@ -118,15 +119,15 @@ pub fn draw(cx: &mut Cx) {
         cx.ui.g.text(&shelf::short(&p.name, 16), r(b.x + 6.0, b.y + 80.0, b.w - 12.0, 28.0), T19, FG, Al::C);
         if h.clicked && n > 0 {
             crate::log::used("sent files to a computer");
-            send(cx, Ask::Send(p.clone(), cx.c.shelf.iter().filter(|f| f.is_file()).cloned().collect()));
+            send(cx, Ask::Send(p.clone(), cx.c.shelf.clone()));
         }
     }
     cx.ui.g.unclip();
     let (say, c) = match &cx.s.lan.note {
         Some((e, at)) if at.elapsed().as_secs() < 8 => (e.clone(), RED),
         _ if peers.is_empty() => (format!("Others see this one as {}.", cx.s.lan.me), DIM),
-        _ if n == 0 => ("Put files on the shelf first, then click a computer to send them.".into(), DIM),
-        _ => (format!("Click a computer to send it the {} on your shelf.", files(n)), DIM),
+        _ if n == 0 => ("Add files or folders first, then click a computer to send them.".into(), DIM),
+        _ => (format!("Click a computer to send it the {} on your shelf.", shelf::amount(n - folders, folders)), DIM),
     };
     cx.ui.g.text(&say, r(33.0, 234.0, 684.0, 28.0), T19, c, Al::L);
 }

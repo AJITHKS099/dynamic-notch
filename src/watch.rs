@@ -20,6 +20,8 @@ pub enum Chore {
     Clips(Option<Vec<clipboard::Entry>>),
     /// Report which of these files are gone.
     Check(Vec<PathBuf>),
+    /// Read a folder for the shelf's picker, or the places to start from.
+    List(Option<PathBuf>),
     Open(String),
     /// Bring an agent's window forward.
     Show(crate::agents::Kind, Option<u32>),
@@ -225,6 +227,20 @@ pub fn chores(hub: Arc<Hub>, rx: Receiver<Chore>) {
             Chore::Clips(None) => crate::keep::forget(&crate::keep::dir()),
             Chore::Open(s) => shell::open(&s),
             Chore::Show(k, pid) => crate::agents::show(k, pid),
+            Chore::List(d) => {
+                let hub = hub.clone();
+                std::thread::spawn(move || {
+                    use crate::views::browse;
+                    let v = d.as_ref().map_or_else(|| Ok(browse::places()), |d| browse::list(d));
+                    let mut s = hub.lock();
+                    // The person may have gone on meanwhile.
+                    if s.listing.dir == d {
+                        s.listing.items = Some(v.map(Arc::new).map_err(|_| ()));
+                    }
+                    drop(s);
+                    hub.wake();
+                });
+            }
             Chore::Check(v) => {
                 // A sleeping network drive can take many seconds to answer.
                 let hub = hub.clone();

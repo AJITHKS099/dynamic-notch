@@ -133,7 +133,7 @@ pub fn drag_out(hwnd: HWND, files: &[PathBuf]) {
     }
 }
 
-fn pictures() -> PathBuf {
+pub fn pictures() -> PathBuf {
     std::env::temp_dir().join("Dynamic Notch")
 }
 /// Removes pictures made for dragging, once whoever got them has had an hour to read them.
@@ -182,7 +182,7 @@ pub fn pick(hub: Arc<Hub>, why: Pick) {
             let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             let o = d.GetOptions()? | FOS_FORCEFILESYSTEM;
             match why {
-                Pick::Shelf | Pick::Got => {
+                Pick::Shelf | Pick::Got | Pick::Phone => {
                     d.SetOptions(o | FOS_ALLOWMULTISELECT)?;
                     d.SetTitle(w!("Add to shelf"))?;
                 }
@@ -240,25 +240,49 @@ pub fn give_back() {
     }
 }
 
-/// The user's Downloads folder, wherever they keep it.
+/// One of the user's own folders, wherever they keep it.
+fn known(id: &windows::core::GUID) -> Option<PathBuf> {
+    let p = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+    unsafe {
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s.map(PathBuf::from)
+    }
+}
 pub fn downloads() -> PathBuf {
-    let p = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) };
-    p.ok()
-        .and_then(|p| unsafe {
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0 as _));
-            s
-        })
-        .map_or_else(|| crate::store::dir().join("received"), PathBuf::from)
+    known(&FOLDERID_Downloads).unwrap_or_else(|| crate::store::dir().join("received"))
+}
+/// Where people keep their things, by name.
+pub fn places() -> Vec<(&'static str, PathBuf)> {
+    [("Desktop", FOLDERID_Desktop), ("Downloads", FOLDERID_Downloads), ("Documents", FOLDERID_Documents), ("Pictures", FOLDERID_Pictures), ("Videos", FOLDERID_Videos), ("Music", FOLDERID_Music)]
+        .into_iter()
+        .filter_map(|(n, id)| Some((n, known(&id)?)))
+        .collect()
 }
 
 pub fn copy_into(files: Vec<PathBuf>, dir: PathBuf) {
     std::thread::spawn(move || {
-        for f in files.iter().filter(|f| f.is_file()) {
-            let _ = std::fs::copy(f, free_name(&dir, f));
+        for f in &files {
+            // A folder cannot go into itself.
+            if !dir.starts_with(f) {
+                let _ = copy_all(f, &free_name(&dir, f));
+            }
         }
         open(&dir.to_string_lossy());
     });
+}
+/// Copies a file, or a folder with everything in it. Links are left out: they could lead round in a circle.
+pub fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    let m = std::fs::symlink_metadata(from)?;
+    if m.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for f in std::fs::read_dir(from)?.flatten() {
+            let _ = copy_all(&f.path(), &to.join(f.file_name()));
+        }
+    } else if !m.file_type().is_symlink() {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
 }
 pub fn free_name(dir: &Path, f: &Path) -> PathBuf {
     let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();

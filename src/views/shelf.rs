@@ -19,7 +19,7 @@ pub fn short(name: &str, max: usize) -> String {
 }
 
 /// Asks the disk once per path, then remembers.
-fn is_dir(p: &Path) -> bool {
+pub fn is_dir(p: &Path) -> bool {
     thread_local!(static SEEN: std::cell::RefCell<std::collections::HashMap<PathBuf, bool>> = Default::default());
     SEEN.with(|s| *s.borrow_mut().entry(p.to_path_buf()).or_insert_with(|| p.is_dir()))
 }
@@ -33,8 +33,16 @@ pub enum Type {
     Doc(&'static str, u32, u32),
 }
 pub fn kind(p: &Path) -> Type {
+    match by_name(p) {
+        _ if is_dir(p) => Type::Folder,
+        Some(t) => t,
+        None => Type::Doc("FILE", 0xDDDDDD, 0x5A5A66),
+    }
+}
+/// What a file is by its ending, without asking the disk.
+pub fn by_name(p: &Path) -> Option<Type> {
     let e = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    match e.as_str() {
+    Some(match e.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "tif" | "tiff" | "avif" => Type::Picture,
         "mp4" | "mov" | "mkv" | "avi" | "webm" | "wmv" => Type::Video,
         "mp3" | "wav" | "flac" | "m4a" | "ogg" | "aac" | "wma" => Type::Sound,
@@ -44,8 +52,16 @@ pub fn kind(p: &Path) -> Type {
         "xls" | "xlsx" | "csv" => Type::Doc("XLS", 0xC6E8D2, 0x1F8F4E),
         "ppt" | "pptx" => Type::Doc("PPT", 0xF6D3C2, 0xD9532C),
         "txt" | "md" | "log" => Type::Doc("TXT", 0xDDDDDD, 0x6B6B6B),
-        _ if is_dir(p) => Type::Folder,
-        _ => Type::Doc("FILE", 0xDDDDDD, 0x5A5A66),
+        _ => return None,
+    })
+}
+/// "2 files and 1 folder"
+pub fn amount(files: usize, folders: usize) -> String {
+    let some = |n, s| format!("{n} {s}{}", if n == 1 { "" } else { "s" });
+    match (files, folders) {
+        (n, 0) => some(n, "file"),
+        (0, n) => some(n, "folder"),
+        (a, b) => format!("{} and {}", some(a, "file"), some(b, "folder")),
     }
 }
 
@@ -118,6 +134,9 @@ pub fn draw(cx: &mut Cx) {
     if cx.v.phone && cx.v.share.is_some() {
         return phone(cx);
     }
+    if cx.v.browse.open {
+        return browse::draw(cx);
+    }
     if cx.v.lan {
         return super::computers::draw(cx);
     }
@@ -131,7 +150,7 @@ pub fn draw(cx: &mut Cx) {
     let files = cx.c.shelf.clone();
     let n = files.len();
     cx.ui.g.text("Shelf", r(33.0, 52.0, 90.0, 34.0), St(24.0, 500, false), FG, Al::L);
-    let count = if n == 1 { "· 1 file".into() } else { format!("· {n} files") };
+    let count = if files.iter().any(|f| is_dir(f)) { format!("· {n} item{}", if n == 1 { "" } else { "s" }) } else { format!("· {}", amount(n, 0)) };
     let (count, col) = match cx.s.pack {
         Pack::Busy(p) => (format!("· zip {}%", (p * 100.0) as i32), FG),
         Pack::Failed(t) if t.elapsed().as_secs() < 5 => ("· zip failed".into(), RED),
@@ -140,7 +159,7 @@ pub fn draw(cx: &mut Cx) {
     cx.ui.g.text(&count, r(104.0, 53.0, 112.0, 34.0), T21, col, Al::L);
     let (bg, fg) = if n > 0 { (FG, DARK) } else { (hex(0x3A3A3A), DIM) };
     if cx.ui.button(("send", 0), r(218.0, 46.0, 108.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
-        cx.act.push(Action::Share(files.iter().filter(|f| f.is_file()).cloned().collect()));
+        cx.act.push(Action::Share(files.clone()));
     }
     if cx.ui.button(("receive", 0), r(334.0, 46.0, 132.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
         cx.act.push(Action::Share(vec![]));
@@ -149,13 +168,13 @@ pub fn draw(cx: &mut Cx) {
         cx.v.lan = true;
     }
     for (i, icon) in [icons::ARCHIVE, icons::UPLOAD, icons::TRASH, icons::FOLDER].into_iter().enumerate() {
-        // The folder comes first: it picks more files.
+        // The folder comes first: it picks more.
         if cx.ui.icon_button(("shelfbtn", i), 602.0 + 36.0 * ((i + 1) % 4) as f32, 68.0, icon, 25.0) {
             match i {
                 0 if n > 0 => cx.act.push(Action::Zip(files.clone())),
                 1 if n > 0 => cx.act.push(Action::Pick(Pick::SaveTo)),
                 2 => cx.c.shelf.clear(),
-                3 => cx.act.push(Action::Pick(Pick::Shelf)),
+                3 => return browse::show(cx),
                 _ => {}
             }
         }
@@ -163,11 +182,11 @@ pub fn draw(cx: &mut Cx) {
     if n == 0 || cx.v.share_failed {
         let b = r(30.0, 108.0, 690.0, 150.0);
         cx.ui.g.dashed(b, 28.0, FG.a(0.22));
-        let s = if cx.v.share_failed { "No network found to share over" } else { "Drop files here, or pick them from this PC" };
+        let s = if cx.v.share_failed { "No network found to share over" } else { "Drop files and folders here, or pick them from this PC" };
         let t = if cx.v.share_failed { b } else { r(b.x, b.y + 22.0, b.w, 40.0) };
         cx.ui.g.text(s, t, T21, DIM, Al::C);
-        if !cx.v.share_failed && cx.ui.button(("browse", 1), r(b.cx() - 90.0, b.y + 74.0, 180.0, 48.0), icons::FOLDER, "Browse files", FG, DARK) {
-            cx.act.push(Action::Pick(Pick::Shelf));
+        if !cx.v.share_failed && cx.ui.button(("browse", 1), r(b.cx() - 90.0, b.y + 74.0, 180.0, 48.0), icons::FOLDER, "Browse", FG, DARK) {
+            return browse::show(cx);
         }
         if cx.v.share_failed && cx.ui.hit(("shareok", 0), b).clicked {
             cx.v.share_failed = false;
@@ -289,5 +308,6 @@ mod tests {
         assert_eq!(kind(Path::new("A.PNG")), Type::Picture);
         assert!(matches!(kind(Path::new("x.pdf")), Type::Doc("PDF", ..)));
         assert!(matches!(kind(Path::new("Makefile")), Type::Doc("FILE", ..)));
+        assert_eq!([amount(1, 0), amount(0, 2), amount(3, 1)], ["1 file", "2 folders", "3 files and 1 folder"]);
     }
 }

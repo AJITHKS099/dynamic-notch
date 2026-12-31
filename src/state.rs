@@ -130,6 +130,8 @@ pub struct Shared {
     pub thumbs: HashMap<PathBuf, Option<Arc<Img>>>,
     /// Paths chosen in a file dialog: (purpose, paths).
     pub picked: Vec<(Pick, Vec<PathBuf>)>,
+    /// The folder the shelf's picker is looking into.
+    pub listing: crate::views::browse::Listing,
     /// New clipboard entries, oldest first.
     pub copied: Vec<crate::clipboard::Kind>,
     pub fest: crate::world::Festive,
@@ -158,6 +160,8 @@ pub struct Shared {
 pub enum Pick {
     /// Files that came from the phone.
     Got,
+    /// Folders packed for the phone: the folders, their ZIP files and the other files to share.
+    Phone,
     Shelf,
     App,
     SaveTo,

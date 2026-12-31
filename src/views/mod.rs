@@ -2,6 +2,7 @@
 
 mod agents;
 pub mod board;
+pub mod browse;
 mod custom;
 mod clips;
 mod chat_ask;
@@ -146,7 +147,7 @@ pub enum Action {
     Snip,
     Record,
     Copy(Kind),
-    /// Open the phone page, offering these files.
+    /// Open the phone page, offering these files and folders.
     Share(Vec<PathBuf>),
     Layout,
     Autostart(bool),
@@ -198,6 +199,8 @@ pub struct View {
     pub phone: bool,
     /// The other computers cover the shelf.
     pub lan: bool,
+    /// The picker covers both.
+    pub browse: browse::Browse,
     /// The last offer from one that was announced, and when.
     pub offer: u64,
     pub offered: Option<std::time::Instant>,
@@ -253,7 +256,7 @@ pub struct View {
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, also: None, custom: false, lan: false, offer: 0, offered: None, sure: 0.0, slid: (-2.0, 0.0), adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: [1400.0; 2], fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, also: None, custom: false, lan: false, browse: Default::default(), offer: 0, offered: None, sure: 0.0, slid: (-2.0, 0.0), adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: [1400.0; 2], fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
     }
 }
 
@@ -271,7 +274,8 @@ pub fn asks(c: &Config) -> bool {
 }
 
 /// Panel height, with room for the words when the song has them.
-pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
+pub fn height(v: &View, s: &Shared, c: &Config) -> f32 {
+    let tab = v.tab;
     if welcome::open(c) {
         return welcome::HEIGHT;
     }
@@ -280,6 +284,9 @@ pub fn height(tab: Tab, s: &Shared, c: &Config) -> f32 {
     }
     if chat_ask::open(c) {
         return chat_ask::HEIGHT;
+    }
+    if tab == Tab::Shelf && v.browse.open && !v.phone {
+        return browse::HEIGHT;
     }
     let words = tab == Tab::Music && c.lyrics > 0 && lyrics::words(s).is_some();
     tab.height() + if words { lyrics::ROOM } else { 0.0 }

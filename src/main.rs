@@ -388,6 +388,8 @@ fn run() -> Result<()> {
     let mut same = 0;
     // When the update was last told that now is a good time.
     let mut offered: Option<Instant> = None;
+    // Folders the phone page has as ZIP files already.
+    let mut zipped: Vec<PathBuf> = vec![];
     loop {
         app.ui.g.every = if moved { pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) } else { 1 };
         // Wait for something to do.
@@ -505,6 +507,7 @@ fn run() -> Result<()> {
                         dropping = true;
                         app.view.tab = Tab::Shelf;
                         app.view.phone = false;
+                        app.view.browse.open = false;
                         app.set_open(true);
                     }
                     shell::Drop::Left => dropping = false,
@@ -541,6 +544,17 @@ fn run() -> Result<()> {
         for (why, v) in picked {
             match why {
                 Pick::Got => add_to_shelf(&mut app, v),
+                Pick::Phone => {
+                    let (dirs, files): (Vec<_>, Vec<_>) = v.into_iter().partition(|f| f.is_dir());
+                    zipped.extend(dirs);
+                    share_files(&mut app, &hub, files);
+                    app.view.tab = Tab::Shelf;
+                    if !hidden {
+                        app.set_open(true);
+                        hold = Instant::now() + Duration::from_millis(1800);
+                    }
+                    dirty = true;
+                }
                 Pick::Shelf => {
                     add_to_shelf(&mut app, v);
                     // Shows for a moment that the files arrived.
@@ -827,21 +841,15 @@ fn run() -> Result<()> {
                 }
                 Action::Share(files) => {
                     log::used("shared with a phone");
-                    match &app.view.share {
-                        // One is running already: offer these as well.
-                        Some(s) => s.add(files),
-                        None => {
-                            let h = hub.clone();
-                            let notify = move |got: Option<PathBuf>| {
-                                h.lock().picked.extend(got.map(|p| (Pick::Got, vec![p])));
-                                h.wake();
-                            };
-                            app.view.share = net::share(files, shell::downloads(), Box::new(notify));
-                        }
+                    if app.view.share.is_none() {
+                        zipped.clear();
                     }
-                    app.view.phone = app.view.share.is_some();
-                    app.view.lan = false;
-                    app.view.share_failed = !app.view.phone;
+                    let files: Vec<_> = files.into_iter().filter(|f| !zipped.contains(f)).collect();
+                    if files.iter().any(|f| f.is_dir()) {
+                        pack::for_phone(hub.clone(), files);
+                    } else {
+                        share_files(&mut app, &hub, files);
+                    }
                 }
                 Action::Log(keep, send) => {
                     log::allow(keep, send);
@@ -962,6 +970,24 @@ mod tests {
     }
 }
 
+/// Opens the phone page with these files, or adds them to the one that is open.
+fn share_files(app: &mut App, hub: &std::sync::Arc<Hub>, files: Vec<PathBuf>) {
+    match &app.view.share {
+        Some(s) => s.add(files),
+        None => {
+            let h = hub.clone();
+            let notify = move |got: Option<PathBuf>| {
+                h.lock().picked.extend(got.map(|p| (Pick::Got, vec![p])));
+                h.wake();
+            };
+            app.view.share = net::share(files, shell::downloads(), Box::new(notify));
+        }
+    }
+    app.view.phone = app.view.share.is_some();
+    app.view.lan = false;
+    app.view.browse.open = false;
+    app.view.share_failed = !app.view.phone;
+}
 fn add_to_shelf(app: &mut App, v: Vec<PathBuf>) {
     for p in v {
         if !app.cfg.shelf.contains(&p) {

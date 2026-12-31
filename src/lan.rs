@@ -19,7 +19,12 @@ use std::time::{Duration, Instant};
 const PORT: u16 = 47_873;
 /// How long somebody has to answer.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Things offered at once, files in all their folders together, and how deep those may go.
 const MOST: usize = 1000;
+const MOST_INSIDE: usize = 50_000;
+const DEEPEST: usize = 60;
+/// Room for the names of all those.
+const LONGEST: usize = 16 * 1024 * 1024;
 
 pub enum Ask {
     On(bool),
@@ -49,7 +54,10 @@ pub struct Offer {
     /// Counts up, so that each is announced once.
     pub n: u64,
     pub from: String,
+    /// Files and folders, as they will be called here.
     pub names: Vec<String>,
+    /// How many of them are folders.
+    pub folders: usize,
     pub size: u64,
 }
 /// What the notch shows of it.
@@ -111,7 +119,139 @@ fn alone() -> bool {
 #[derive(Serialize, Deserialize)]
 struct Head {
     from: String,
+    /// Files and their sizes. One in a folder is called `Folder/inner/file.txt`.
     files: Vec<(String, u64)>,
+    /// Every folder, so that empty ones arrive as well.
+    #[serde(default)]
+    dirs: Vec<String>,
+}
+
+/// A file, or a folder with all that is in it, on its way.
+#[derive(Debug, PartialEq)]
+struct Whole {
+    name: String,
+    folder: bool,
+    /// Files in it, and their size together.
+    files: usize,
+    size: u64,
+}
+impl Whole {
+    fn shown(&self) -> String {
+        match self.files {
+            _ if !self.folder => self.name.clone(),
+            1 => format!("{} (1 file)", self.name),
+            n => format!("{} ({n} files)", self.name),
+        }
+    }
+    fn moves(all: &[Whole], incoming: bool) -> Vec<Move> {
+        all.iter().map(|w| Move { name: w.name.clone(), incoming, done: 0, total: w.size, ok: None }).collect()
+    }
+}
+
+/// What another computer wants to send, with every name made safe: nothing can point outside its own folder.
+#[derive(Default)]
+struct Plan {
+    all: Vec<Whole>,
+    /// Which of `all` each file belongs to, and its place in that folder. Empty for a file on its own.
+    files: Vec<(usize, PathBuf)>,
+    dirs: Vec<(usize, PathBuf)>,
+}
+impl Plan {
+    /// None for more than is allowed.
+    fn new(h: &Head) -> Option<Plan> {
+        let mut p = Plan::default();
+        let mut known = std::collections::HashMap::new();
+        if h.files.len() + h.dirs.len() > MOST_INSIDE {
+            return None;
+        }
+        for (name, size) in h.dirs.iter().map(|d| (d, None)).chain(h.files.iter().map(|f| (&f.0, Some(f.1)))) {
+            let parts: Vec<String> = name.split('/').filter(|s| !matches!(s.trim(), "" | "." | "..")).map(safe_name).collect();
+            if parts.len() > DEEPEST {
+                return None;
+            }
+            let folder = size.is_none() || parts.len() > 1;
+            let first = parts.first().cloned().unwrap_or_else(|| "file".into());
+            let new = p.all.len();
+            // Each file on its own stands for itself; what is in a folder belongs together.
+            let at = if folder { *known.entry(first.to_lowercase()).or_insert(new) } else { new };
+            if at == new {
+                p.all.push(Whole { name: first, folder, files: 0, size: 0 });
+            }
+            let inner: PathBuf = parts.iter().skip(1).collect();
+            match size {
+                Some(n) => {
+                    p.all[at].files += 1;
+                    p.all[at].size = p.all[at].size.checked_add(n)?;
+                    p.files.push((at, inner));
+                }
+                None => p.dirs.push((at, inner)),
+            }
+        }
+        (!p.all.is_empty() && p.all.len() <= MOST).then_some(p)
+    }
+}
+/// A folder that is still arriving. It goes away again unless it was kept.
+struct Arriving(PathBuf);
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// A file to send, and which of the things on the list it belongs to.
+struct Part {
+    path: PathBuf,
+    name: String,
+    len: u64,
+    of: usize,
+}
+/// Everything in these files and folders. Links are left out: they could lead anywhere, even round in a circle.
+fn gather(files: &[PathBuf]) -> Result<(Vec<Whole>, Vec<Part>, Vec<String>), String> {
+    fn walk(path: &Path, name: String, of: usize, deep: usize, parts: &mut Vec<Part>, dirs: &mut Vec<String>) -> Result<(), String> {
+        let bad = |_| format!("Could not read everything in {name}.");
+        if parts.len() + dirs.len() >= MOST_INSIDE || deep >= DEEPEST {
+            return Err(format!("More than {MOST_INSIDE} files. Pack the folder with the box button first."));
+        }
+        dirs.push(name.clone());
+        for f in std::fs::read_dir(path).map_err(bad)? {
+            let f = f.map_err(bad)?;
+            let m = f.metadata().map_err(bad)?;
+            let inner = format!("{name}/{}", f.file_name().to_string_lossy());
+            if m.file_type().is_symlink() {
+            } else if m.is_dir() {
+                walk(&f.path(), inner, of, deep + 1, parts, dirs)?;
+            } else {
+                parts.push(Part { path: f.path(), name: inner, len: m.len(), of });
+            }
+        }
+        Ok(())
+    }
+    let (mut all, mut parts, mut dirs) = (vec![], vec![], vec![]);
+    let mut taken = std::collections::HashSet::new();
+    for p in files.iter().take(MOST) {
+        let first = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if p.is_dir() {
+            // A whole drive has no name of its own.
+            let first = if first.is_empty() { "Drive".into() } else { first };
+            // Folders of the same name must not run together over there.
+            let mut name = first.clone();
+            for n in 2.. {
+                if taken.insert(name.to_lowercase()) {
+                    break;
+                }
+                name = format!("{first} ({n})");
+            }
+            let from = parts.len();
+            walk(p, name.clone(), all.len(), 1, &mut parts, &mut dirs)?;
+            all.push(Whole { name, folder: true, files: parts.len() - from, size: parts[from..].iter().map(|p| p.len).sum() });
+        } else if let Some(len) = File::open(p).and_then(|f| f.metadata()).ok().filter(|m| m.is_file()).map(|m| m.len()) {
+            parts.push(Part { path: p.clone(), name: first.clone(), len, of: all.len() });
+            all.push(Whole { name: first, folder: false, files: 1, size: len });
+        }
+    }
+    Ok((all, parts, dirs))
 }
 
 /// One computer taking part. Runs until `stop`.
@@ -177,10 +317,16 @@ fn line(rd: &mut impl BufRead, most: usize, until: Instant, over: impl Fn() -> b
     }
 }
 
-/// Moves exactly `total` bytes of the file numbered `i`, telling the notch how far it is.
-fn copy(node: &Node, i: usize, from: &mut impl Read, to: &mut impl Write, total: u64) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 256 * 1024];
-    let (mut done, mut told, mut heard) = (0, Instant::now(), Instant::now());
+/// How far the thing numbered `i` is. A folder's files add up.
+struct Gauge {
+    i: usize,
+    done: u64,
+    told: Instant,
+}
+/// Moves exactly `total` bytes, telling the notch how far it is.
+fn copy(node: &Node, g: &mut Gauge, from: &mut impl Read, to: &mut impl Write, total: u64) -> std::io::Result<()> {
+    let mut buf = vec![0u8; total.clamp(1, 256 * 1024) as usize];
+    let (mut done, mut heard) = (0, Instant::now());
     while done < total {
         if node.over() {
             return Err(ErrorKind::Interrupted.into());
@@ -191,17 +337,18 @@ fn copy(node: &Node, i: usize, from: &mut impl Read, to: &mut impl Write, total:
             Ok(n) => {
                 to.write_all(&buf[..n])?;
                 done += n as u64;
+                g.done += n as u64;
                 heard = Instant::now();
             }
             // The other one may doze off for a moment.
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) && heard.elapsed() < Duration::from_secs(30) => {}
             Err(e) => return Err(e),
         }
-        if told.elapsed() > Duration::from_millis(150) {
-            told = Instant::now();
+        if g.told.elapsed() > Duration::from_millis(150) {
+            g.told = Instant::now();
             node.show(|l| {
-                if let Some(m) = l.moves.get_mut(i) {
-                    m.done = done;
+                if let Some(m) = l.moves.get_mut(g.i) {
+                    m.done = g.done;
                 }
             });
         }
@@ -231,16 +378,17 @@ fn take(node: &Node, s: TcpStream) -> std::io::Result<()> {
     s.set_write_timeout(Some(Duration::from_secs(20)))?;
     let mut out = s.try_clone()?;
     let mut rd = BufReader::with_capacity(256 * 1024, s.try_clone()?);
-    let head: Head = serde_json::from_str(&line(&mut rd, 512 * 1024, Instant::now() + Duration::from_secs(10), || node.stop.load(Relaxed))?)?;
-    let size = head.files.iter().try_fold(0u64, |a, f| a.checked_add(f.1));
-    let Some(size) = size.filter(|_| !head.files.is_empty() && head.files.len() <= MOST) else { return Ok(()) };
+    let head: Head = serde_json::from_str(&line(&mut rd, LONGEST, Instant::now() + Duration::from_secs(30), || node.stop.load(Relaxed))?)?;
+    let Some(plan) = Plan::new(&head) else { return Ok(()) };
+    let Some(size) = plan.all.iter().try_fold(0u64, |a, w| a.checked_add(w.size)) else { return Ok(()) };
     let Some(_turn) = node.turn() else { return out.write_all(b"busy\n") };
     let from = clean(&head.from);
-    let names: Vec<String> = head.files.iter().map(|f| safe_name(&f.0)).collect();
+    let names: Vec<String> = plan.all.iter().map(Whole::shown).collect();
+    let folders = plan.all.iter().filter(|w| w.folder).count();
     let (tx, rx) = std::sync::mpsc::channel();
     *node.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    node.show(|l| l.offer = Some(Offer { n: COUNT.fetch_add(1, Relaxed), from: from.clone(), names: names.clone(), size }));
+    node.show(|l| l.offer = Some(Offer { n: COUNT.fetch_add(1, Relaxed), from: from.clone(), names, folders, size }));
     let asked = Instant::now();
     let yes = loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -259,7 +407,7 @@ fn take(node: &Node, s: TcpStream) -> std::io::Result<()> {
         l.offer = None;
         if yes {
             l.with = from.clone();
-            l.moves = names.iter().zip(&head.files).map(|(n, f)| Move { name: n.clone(), incoming: true, done: 0, total: f.1, ok: None }).collect();
+            l.moves = Whole::moves(&plan.all, true);
         }
     });
     if !yes {
@@ -267,33 +415,86 @@ fn take(node: &Node, s: TcpStream) -> std::io::Result<()> {
     }
     out.write_all(b"yes\n")?;
     std::fs::create_dir_all(&node.inbox)?;
-    for (i, (name, (_, total))) in names.iter().zip(&head.files).enumerate() {
-        match save(node, i, &mut rd, name, *total) {
-            Ok(p) => {
-                mark(node, i, true);
-                node.hub.lock().picked.push((Pick::Got, vec![p]));
-                node.hub.wake();
-            }
-            Err(e) => {
-                mark(node, i, false);
-                return Err(e);
-            }
-        }
+    let r = receive(node, &mut rd, &head, &plan);
+    if r.is_err() {
+        mark(node, 0, false);
+        return r;
     }
     out.write_all(b"done\n")
 }
+fn receive(node: &Node, rd: &mut impl Read, head: &Head, plan: &Plan) -> std::io::Result<()> {
+    // Folders fill up under a passing name, and get their own once they are whole.
+    let mut homes = vec![];
+    for w in &plan.all {
+        homes.push(Arriving(if w.folder { node.inbox.join(format!("{}.{}.part", w.name, &token()[..8])) } else { PathBuf::new() }));
+        if w.folder {
+            std::fs::create_dir_all(&homes.last().unwrap().0)?;
+        }
+    }
+    for (at, inner) in &plan.dirs {
+        std::fs::create_dir_all(homes[*at].0.join(inner))?;
+    }
+    let mut left: Vec<usize> = plan.all.iter().map(|w| w.files).collect();
+    let mut gauges: Vec<Gauge> = (0..left.len()).map(|i| Gauge { i, done: 0, told: Instant::now() }).collect();
+    let arrived = |i: usize, p: PathBuf| {
+        mark(node, i, true);
+        node.hub.lock().picked.push((Pick::Got, vec![p]));
+        node.hub.wake();
+    };
+    let settle = |i: usize, home: &mut Arriving| -> std::io::Result<()> {
+        let to = crate::shell::free_name(&node.inbox, Path::new(&plan.all[i].name));
+        // A virus scanner may still be looking at the last file.
+        for n in 0.. {
+            match std::fs::rename(&home.0, &to) {
+                Ok(()) => break,
+                Err(e) if n >= 20 => return Err(e),
+                Err(_) => std::thread::sleep(Duration::from_millis(150)),
+            }
+        }
+        home.0 = PathBuf::new();
+        arrived(i, to);
+        Ok(())
+    };
+    for i in (0..left.len()).filter(|i| plan.all[*i].files == 0) {
+        settle(i, &mut homes[i])?;
+    }
+    for ((at, inner), (_, total)) in plan.files.iter().zip(&head.files) {
+        let (at, w) = (*at, &plan.all[*at]);
+        if !w.folder {
+            arrived(at, save(node, &mut gauges[at], rd, &w.name, *total)?);
+            continue;
+        }
+        let to = homes[at].0.join(inner);
+        let dir = to.parent().unwrap_or(&homes[at].0).to_path_buf();
+        std::fs::create_dir_all(&dir)?;
+        // Two names can become the same once they are made safe.
+        let to = crate::shell::free_name(&dir, &to);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&to)?;
+        copy(node, &mut gauges[at], rd, &mut f, *total)?;
+        drop(f);
+        from_outside(&to);
+        left[at] -= 1;
+        if left[at] == 0 {
+            settle(at, &mut homes[at])?;
+        }
+    }
+    Ok(())
+}
+/// Windows then asks before it runs a program that came this way, as with a download.
+fn from_outside(p: &Path) {
+    let mut mark = p.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
 /// Receives one file under a passing name, then gives it its own.
-fn save(node: &Node, i: usize, rd: &mut impl Read, name: &str, total: u64) -> std::io::Result<PathBuf> {
+fn save(node: &Node, g: &mut Gauge, rd: &mut impl Read, name: &str, total: u64) -> std::io::Result<PathBuf> {
     let part = node.inbox.join(format!("{name}.{}.part", &token()[..8]));
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
-    let r = copy(node, i, rd, &mut f, total).and_then(|_| {
+    let r = copy(node, g, rd, &mut f, total).and_then(|_| {
         drop(f);
         let to = crate::shell::free_name(&node.inbox, Path::new(name));
         std::fs::rename(&part, &to)?;
-        // Windows then asks before it runs a program that came this way, as with a download.
-        let mut mark = to.clone().into_os_string();
-        mark.push(":Zone.Identifier");
-        let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        from_outside(&to);
         Ok(to)
     });
     if r.is_err() {
@@ -305,14 +506,9 @@ fn save(node: &Node, i: usize, rd: &mut impl Read, name: &str, total: u64) -> st
 /// Offers files to another computer, and sends them once its person agrees. `Err` says what went wrong.
 fn give(node: &Node, to: &Peer, files: Vec<PathBuf>) -> Result<(), String> {
     let Some(_turn) = node.turn() else { return Err("Another transfer is still running.".into()) };
-    let mut list = vec![];
-    for p in files.into_iter().take(MOST) {
-        let Ok(f) = File::open(&p) else { continue };
-        let Some(len) = f.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()) else { continue };
-        list.push((p.file_name().unwrap_or_default().to_string_lossy().into_owned(), f, len));
-    }
-    if list.is_empty() {
-        return Err("There is no file on the shelf that could be sent.".into());
+    let (all, parts, dirs) = gather(&files)?;
+    if all.is_empty() {
+        return Err("There is nothing on the shelf that could be sent.".into());
     }
     let lost = |_| format!("Could not reach {}. Is it still on the same network?", to.name);
     let s = TcpStream::connect_timeout(&to.at, Duration::from_secs(5)).map_err(lost)?;
@@ -320,8 +516,12 @@ fn give(node: &Node, to: &Peer, files: Vec<PathBuf>) -> Result<(), String> {
     s.set_write_timeout(Some(Duration::from_secs(30))).map_err(lost)?;
     let mut out = s.try_clone().map_err(lost)?;
     let mut rd = BufReader::new(s);
-    let head = Head { from: node.name.clone(), files: list.iter().map(|f| (f.0.clone(), f.2)).collect() };
-    out.write_all(format!("{}\n", serde_json::to_string(&head).unwrap_or_default()).as_bytes()).map_err(lost)?;
+    let head = Head { from: node.name.clone(), files: parts.iter().map(|f| (f.name.clone(), f.len)).collect(), dirs };
+    let head = serde_json::to_string(&head).unwrap_or_default();
+    if head.len() >= LONGEST {
+        return Err("Too many files at once. Pack the folder with the box button first.".into());
+    }
+    out.write_all(format!("{head}\n").as_bytes()).map_err(lost)?;
     node.show(|l| {
         (l.asking, l.with) = (true, to.name.clone());
         l.moves.clear();
@@ -331,22 +531,30 @@ fn give(node: &Node, to: &Peer, files: Vec<PathBuf>) -> Result<(), String> {
     match said.as_deref() {
         Ok("yes") => {}
         Ok("busy") => return Err(format!("{} is busy with another transfer.", to.name)),
-        Ok(_) => return Err(format!("{} did not take the files.", to.name)),
+        Ok(_) => return Err(format!("{} did not take them.", to.name)),
         Err(_) if node.over() => return Ok(()),
         Err(_) => return Err(format!("{} did not answer.", to.name)),
     }
-    node.show(|l| l.moves = list.iter().map(|f| Move { name: f.0.clone(), incoming: false, done: 0, total: f.2, ok: None }).collect());
-    let n = list.len();
-    for (i, (_, f, len)) in list.iter_mut().enumerate() {
-        if copy(node, i, f, &mut out, *len).is_err() {
-            mark(node, i, false);
-            return if node.over() { Ok(()) } else { Err(format!("The connection to {} broke off.", to.name)) };
+    node.show(|l| l.moves = Whole::moves(&all, false));
+    let n = all.len();
+    let mut g = Gauge { i: 0, done: 0, told: Instant::now() };
+    for p in &parts {
+        if p.of != g.i {
+            (g.i..p.of).for_each(|i| mark(node, i, true));
+            (g.i, g.done) = (p.of, 0);
         }
-        // The last one only counts once the other computer has everything.
-        if i + 1 < n {
-            mark(node, i, true);
+        let sent = File::open(&p.path).map_err(|_| true).and_then(|mut f| copy(node, &mut g, &mut f, &mut out, p.len).map_err(|e| e.kind() == ErrorKind::UnexpectedEof));
+        if let Err(here) = sent {
+            mark(node, 0, false);
+            return match here {
+                _ if node.over() => Ok(()),
+                true => Err(format!("Could not read {}.", p.name)),
+                false => Err(format!("The connection to {} broke off.", to.name)),
+            };
         }
     }
+    // The last one only counts once the other computer has everything.
+    (0..n - 1).for_each(|i| mark(node, i, true));
     let whole = line(&mut rd, 64, Instant::now() + Duration::from_secs(60), || node.over()).is_ok_and(|s| s == "done");
     mark(node, n - 1, whole);
     if whole || node.over() { Ok(()) } else { Err(format!("{} could not save everything.", to.name)) }
@@ -579,6 +787,78 @@ mod tests {
     }
 
     #[test]
+    fn whole_folders_arrive_as_they_were() {
+        let d = folder("dirs");
+        let (a, b) = (pc("a", &d), pc("b", &d));
+        for p in ["one/Trip/deep/deeper", "one/Trip/nothing here", "two/trip", "Empty", "b/Trip"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        std::fs::write(d.join("one/Trip/deep/deeper/żółć.txt"), "hello").unwrap();
+        std::fs::write(d.join("one/Trip/none.txt"), "").unwrap();
+        std::fs::write(d.join("two/trip/x.txt"), "other").unwrap();
+        std::fs::write(d.join("solo.txt"), "solo").unwrap();
+        for i in 0..300 {
+            std::fs::write(d.join(format!("one/Trip/{i}.bin")), vec![i as u8; 500]).unwrap();
+        }
+        let t = answer(&b, true);
+        give(&a, &peer(&b), ["one/Trip", "solo.txt", "Empty", "two/trip"].map(|n| d.join(n)).to_vec()).unwrap();
+        let o = t.join().unwrap();
+        assert_eq!((o.folders, o.size), (3, 150_014));
+        assert_eq!(o.names, ["Trip (302 files)", "Empty (0 files)", "trip (2) (1 file)", "solo.txt"]);
+        let at = d.join("b/Trip (2)");
+        assert_eq!(std::fs::read(at.join("deep/deeper/żółć.txt")).unwrap(), b"hello", "beside the Trip that was there");
+        assert_eq!(std::fs::read(at.join("299.bin")).unwrap(), vec![43u8; 500]);
+        assert!(at.join("nothing here").is_dir() && at.join("none.txt").is_file() && d.join("b/Empty").is_dir());
+        assert_eq!(std::fs::read_dir(d.join("b/Trip")).unwrap().count(), 0, "nothing is mixed in");
+        let left: Vec<_> = std::fs::read_dir(d.join("b")).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).filter(|n| n.contains(".part")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        // The shelf gets four things, not every file.
+        assert_eq!(b.hub.lock().picked.len(), 4);
+        for n in [&a, &b] {
+            let l = &n.hub.lock().lan;
+            assert!(l.moves.len() == 4 && l.moves.iter().all(|m| m.ok == Some(true) && m.done == m.total), "{:?}", l.moves);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_folder_cannot_reach_outside_itself() {
+        let h = |files: &[&str], dirs: &[&str]| Head { from: "x".into(), files: files.iter().map(|f| (f.to_string(), 1)).collect(), dirs: dirs.iter().map(|d| d.to_string()).collect() };
+        let p = Plan::new(&h(&["a/../../evil.exe", "/etc/x", "a/C:\\Windows\\y.dll", "a/b/CON", "../z.txt"], &["a/.. /..", ".."])).unwrap();
+        for (_, f) in p.files.iter().chain(&p.dirs) {
+            assert!(f.components().all(|c| matches!(c, std::path::Component::Normal(_))), "{f:?}");
+        }
+        assert_eq!(p.files[0].1, Path::new("evil.exe"));
+        assert_eq!(p.files[2].1, Path::new("y.dll"));
+        assert_eq!(p.files[3].1, Path::new("b/_CON"));
+        assert!(p.all.iter().all(|w| !w.name.contains(['/', '\\', ':'])));
+        assert!(Plan::new(&h(&[], &[])).is_none() && Plan::new(&h(&[&"a/".repeat(80)], &[])).is_none());
+        // Sizes that do not fit are refused.
+        assert!(Plan::new(&Head { from: "x".into(), files: vec![("a/1".into(), u64::MAX), ("a/2".into(), 1)], dirs: vec![] }).is_none());
+    }
+
+    #[test]
+    fn half_a_folder_is_not_kept() {
+        let d = folder("half");
+        let b = pc("b", &d);
+        let t = answer(&b, true);
+        let mut s = TcpStream::connect(("127.0.0.1", b.port)).unwrap();
+        s.write_all(b"{\"from\":\"x\",\"files\":[[\"F/1\",3],[\"F/2\",3]],\"dirs\":[\"F\"]}\n").unwrap();
+        t.join().unwrap();
+        s.write_all(b"abcd").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        drop(s);
+        let at = Instant::now();
+        while b.hub.lock().lan.moves.first().is_none_or(|m| m.ok.is_none()) {
+            assert!(at.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_dir(d.join("b")).unwrap().count(), 0);
+        assert!(b.hub.lock().picked.is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn nothing_arrives_after_a_no() {
         let d = folder("no");
         let (a, b) = (pc("a", &d), pc("b", &d));
@@ -595,7 +875,6 @@ mod tests {
         b.stop.store(true, Relaxed);
         std::thread::sleep(Duration::from_millis(400));
         assert!(give(&a, &peer(&b), vec![d.join("x.txt")]).unwrap_err().contains("Could not reach"));
-        assert!(give(&a, &peer(&b), vec![d.clone()]).is_err(), "a folder is not a file");
         let _ = std::fs::remove_dir_all(d);
     }
 

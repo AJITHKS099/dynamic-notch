@@ -503,6 +503,20 @@ fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()
     // Other computers.
     app.view.tab = Tab::Shelf;
     shot(app, "n-shelf")?;
+    let it = |n: &str, dir| crate::views::browse::Item { path: format!("C:\\Pictures\\{n}").into(), name: n.into(), dir };
+    let all = [("Birthday", true), ("Camera uploads", true), ("Holiday in the mountains with everyone", true), ("Screenshots", true), ("Wallpapers", true), ("beach.jpg", false), ("clip.mp4", false), ("notes.txt", false), ("song.mp3", false)];
+    app.view.browse.open = true;
+    app.view.browse.dir = Some("C:\\Pictures".into());
+    app.view.browse.taken = vec!["C:\\Pictures\\Camera uploads".into(), "C:\\Pictures\\beach.jpg".into()];
+    let many = (1..30).map(|i| format!("IMG_{i}.jpg"));
+    let list: Vec<_> = all.iter().map(|(n, d)| it(n, *d)).chain(many.map(|n| it(&n, false))).collect();
+    hub.lock().listing = crate::views::browse::Listing { dir: app.view.browse.dir.clone(), items: Some(Ok(Arc::new(list))) };
+    shot(app, "n-browse")?;
+    app.view.browse.dir = None;
+    app.view.browse.taken.clear();
+    hub.lock().listing = crate::views::browse::Listing { dir: None, items: Some(Ok(Arc::new(crate::views::browse::places()))) };
+    shot(app, "n-browse-places")?;
+    app.view.browse.open = false;
     app.view.lan = true;
     shot(app, "n-pcs-off")?;
     app.cfg.lan = true;
@@ -510,7 +524,7 @@ fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()
     shot(app, "n-pcs-none")?;
     hub.lock().lan.peers = ["ANNA-LAPTOP", "DESKTOP-9K2LQ7TTX3"].iter().map(|n| Peer::new(n.to_string(), n.to_string(), ([192, 168, 0, 2], 1).into())).collect();
     shot(app, "n-pcs")?;
-    hub.lock().lan.offer = Some(Offer { n: 1, from: "ANNA-LAPTOP".into(), names: ["Holiday pictures from the summer.zip", "a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(String::from).to_vec(), size: 48_200_000 });
+    hub.lock().lan.offer = Some(Offer { n: 1, from: "ANNA-LAPTOP".into(), folders: 0, names: ["Holiday pictures from the summer.zip", "a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(String::from).to_vec(), size: 48_200_000 });
     shot(app, "n-pcs-offer")?;
     hub.lock().lan.offer = None;
     hub.lock().lan.with = "ANNA-LAPTOP".into();

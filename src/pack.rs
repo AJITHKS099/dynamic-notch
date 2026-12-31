@@ -33,6 +33,22 @@ struct Item {
 
 /// Packs in the background. The finished file joins the shelf.
 pub fn start(hub: Arc<Hub>, files: Vec<PathBuf>) {
+    run(hub, files, |files, tell| Ok((Pick::Shelf, vec![pack(files, &crate::shell::downloads(), tell)?])));
+}
+/// A phone cannot take a folder, so each goes as a ZIP file, which is removed later.
+pub fn for_phone(hub: Arc<Hub>, files: Vec<PathBuf>) {
+    run(hub, files, |files, tell| {
+        crate::shell::tidy_pictures(std::time::Duration::from_secs(3600));
+        let dirs: Vec<_> = files.iter().filter(|f| f.is_dir()).cloned().collect();
+        let mut out = files.to_vec();
+        for (i, d) in dirs.iter().enumerate() {
+            out.push(pack(std::slice::from_ref(d), &crate::shell::pictures(), &mut |p| tell((i as f32 + p) / dirs.len() as f32))?);
+        }
+        Ok((Pick::Phone, out))
+    });
+}
+type Tell<'a> = &'a mut dyn FnMut(f32);
+fn run(hub: Arc<Hub>, files: Vec<PathBuf>, job: impl FnOnce(&[PathBuf], Tell) -> io::Result<(Pick, Vec<PathBuf>)> + Send + 'static) {
     {
         let mut s = hub.lock();
         if files.is_empty() || matches!(s.pack, Pack::Busy(_)) {
@@ -41,9 +57,8 @@ pub fn start(hub: Arc<Hub>, files: Vec<PathBuf>) {
         s.pack = Pack::Busy(0.0);
     }
     std::thread::spawn(move || {
-        let dir = crate::shell::downloads();
         let mut shown = 0;
-        let made = pack(&files, &dir, &mut |p| {
+        let made = job(&files, &mut |p| {
             // Drawing a hundred steps is plenty.
             if (p * 100.0) as i32 != shown {
                 shown = (p * 100.0) as i32;
@@ -53,9 +68,9 @@ pub fn start(hub: Arc<Hub>, files: Vec<PathBuf>) {
         });
         let mut s = hub.lock();
         match made {
-            Ok(f) => {
+            Ok(got) => {
                 s.pack = Pack::No;
-                s.picked.push((Pick::Shelf, vec![f]));
+                s.picked.push(got);
             }
             Err(_) => s.pack = Pack::Failed(Instant::now()),
         }
@@ -98,6 +113,7 @@ fn stamp(m: &std::fs::Metadata) -> zip::DateTime {
 /// Writes the ZIP into `dir` and gives its path. A file that cannot be read ends it, rather than being left out quietly.
 fn pack(files: &[PathBuf], dir: &Path, tell: &mut dyn FnMut(f32)) -> io::Result<PathBuf> {
     let title = match files {
+        [one] if one.is_dir() => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         [one] => one.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         _ => "Shelf".into(),
     };
@@ -186,5 +202,28 @@ mod tests {
         assert!(pack(&[d.join("missing.txt")], &d.join("out"), &mut |_| {}).is_err());
         assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 3);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_phone_gets_folders_as_zip_files() {
+        let d = std::env::temp_dir().join(format!("notch-phone-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Trip v1.2/in")).unwrap();
+        std::fs::write(d.join("Trip v1.2/in/a.txt"), "x").unwrap();
+        std::fs::write(d.join("b.txt"), "y").unwrap();
+        let hub = Hub::new();
+        for_phone(hub.clone(), vec![d.join("Trip v1.2"), d.join("b.txt")]);
+        let at = Instant::now();
+        while hub.lock().picked.is_empty() {
+            assert!(at.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (why, v) = hub.lock().picked.remove(0);
+        assert!(why == Pick::Phone && v.len() == 3 && v[0].is_dir() && v[1].is_file());
+        assert!(v[2].file_name().unwrap().to_string_lossy().starts_with("Trip v1.2") && v[2].extension().unwrap() == "zip", "{:?}", v[2]);
+        // The same way a folder is copied out of the shelf.
+        crate::shell::copy_all(&d.join("Trip v1.2"), &d.join("copy")).unwrap();
+        assert_eq!(std::fs::read(d.join("copy/in/a.txt")).unwrap(), b"x");
+        let _ = std::fs::remove_file(&v[2]);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

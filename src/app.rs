@@ -225,7 +225,7 @@ impl App {
 
     fn motion(&mut self) -> bool {
         let (tw, th) = if self.open {
-            (W, views::height(self.view.tab, &self.hub.lock(), &self.cfg))
+            (W, views::height(&self.view, &self.hub.lock(), &self.cfg))
         } else if self.turning() {
             (views::notice::KNOB_W, IDLE_H)
         } else if let Some((_, w)) = self.note.as_ref().filter(|_| self.noting()) {
@@ -330,6 +330,7 @@ impl App {
         }
         (self.view.offer, self.view.offered) = (n, Some(std::time::Instant::now()));
         (self.view.tab, self.view.lan, self.view.settings) = (Tab::Shelf, true, false);
+        self.view.browse.open = false;
         self.set_open(true);
     }
 
