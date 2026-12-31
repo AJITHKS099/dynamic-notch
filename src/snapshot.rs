@@ -425,10 +425,12 @@ fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()
     let media = hub.lock().media.take();
     hub.lock().sys.call = None;
     // Each scene that belongs to no day, at a few moments.
-    for i in 18..crate::views::SCENE_NAMES.len() {
+    for i in 27..crate::views::SCENE_NAMES.len() {
         app.cfg.decor = i + 2;
-        for k in 0..6 {
-            app.ui.now = 11.0 + k as f64 * 0.63;
+        // The duel is a long story, the others are short.
+        let (n, step) = if i == 27 { (72, 2.0) } else { (16, 0.63) };
+        for k in 0..n {
+            app.ui.now = 720.0 + k as f64 * step;
             shot(app, &format!("n-scene-{}-{k}", crate::views::SCENE_NAMES[i]))?;
         }
     }

@@ -38,11 +38,16 @@ pub enum Scene {
     Fish,
     Campfire,
     Heartbeat,
+    Duel,
+    Dragon,
+    // Kerala's own.
+    Onam,
+    Vishu,
 }
 use Scene::*;
 /// The order is stored in people's settings: add new ones at the end.
-pub const SCENES: [Scene; 27] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat];
-pub const SCENE_NAMES: [&str; 27] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat"];
+pub const SCENES: [Scene; 31] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat, Duel, Dragon, Onam, Vishu];
+pub const SCENE_NAMES: [&str; 31] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat", "Goku vs Saitama", "Dragon", "Onam", "Vishu"];
 
 /// Code, name, national days (month and day), colours and customs.
 /// Colours: R red, W white, B blue, G green, Y yellow, O orange, K black, L light blue, M maroon. "/" sets them side by side.
@@ -328,6 +333,8 @@ fn orthodox_easter(y: i32) -> i32 {
 // These two follow Indian reckoning, which Windows does not know. Extend the lists after 2031.
 const HOLI: [Date; 5] = [(2027, 3, 22), (2028, 3, 11), (2029, 3, 1), (2030, 3, 20), (2031, 3, 9)];
 const DIWALI: [Date; 5] = [(2027, 10, 29), (2028, 10, 17), (2029, 11, 5), (2030, 10, 26), (2031, 11, 14)];
+/// Thiruvonam: the moon in Shravana while the sun is in Leo. Worked out from their positions; the same sum gives every known date from 2015 to 2027.
+const ONAM: [Date; 9] = [(2027, 9, 12), (2028, 9, 1), (2029, 8, 22), (2030, 9, 9), (2031, 8, 30), (2032, 9, 16), (2033, 9, 7), (2034, 8, 28), (2035, 9, 14)];
 
 /// Windows' other calendars. Each is missing where Windows lacks it.
 struct Moons {
@@ -408,6 +415,14 @@ fn on_day(n: i32, code: &str, moons: &Moons) -> Option<Fest> {
     }
     if has('h') && near(&HOLI, 1, 1) {
         return Some(("Holi", Holi));
+    }
+    if code == "IN" && near(&ONAM, 1, 2) {
+        return Some(("Onam", Onam));
+    }
+    // The sun enters Aries late on the 14th in two of every four years, and the feast is then on the 15th.
+    let vishu = day((y, 4, if y % 4 < 2 { 14 } else { 15 }));
+    if code == "IN" && (vishu - 1..=vishu).contains(&n) {
+        return Some(("Vishu", Vishu));
     }
     if has('d') && near(&DIWALI, 2, 1) {
         return Some(("Diwali", Diwali));
@@ -542,6 +557,15 @@ mod tests {
             ("IN", (2027, 10, 27), Some("Diwali")),
             ("IN", (2029, 2, 28), Some("Holi")),
             ("IN", (2027, 7, 4), None),
+            ("IN", (2027, 9, 10), None),
+            ("IN", (2027, 9, 11), Some("Onam")),
+            ("IN", (2027, 9, 12), Some("Onam")),
+            ("IN", (2027, 9, 15), None),
+            ("IN", (2027, 4, 15), Some("Vishu")),
+            ("IN", (2027, 4, 16), None),
+            ("IN", (2029, 4, 14), Some("Vishu")),
+            ("IN", (2029, 4, 15), None),
+            ("LK", (2027, 4, 15), None),
             ("US", (2027, 7, 4), Some("Independence Day")),
             ("US", (2027, 1, 26), None),
             ("US", (2027, 11, 25), Some("Thanksgiving")),

@@ -77,6 +77,8 @@ enum Ev {
     Layout,
     Blur,
     Wake,
+    /// Another app asks for the controls.
+    Show,
     Drag(shell::Drop),
     #[cfg(debug_assertions)]
     Report,
@@ -96,6 +98,12 @@ thread_local! {
 }
 fn push(e: Ev) {
     EVENTS.with(|q| q.borrow_mut().push(e));
+}
+
+/// Sent by the user's other apps, such as the MacDock top bar, to open the controls. Answered with 1.
+fn show_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("DynamicNotch.ShowControls")) })
 }
 
 extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -153,6 +161,10 @@ extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
+        }
+        _ if m == show_message() => {
+            push(Ev::Show);
+            return LRESULT(1);
         }
         _ => return unsafe { DefWindowProcW(h, m, wp, lp) },
     }
@@ -369,6 +381,8 @@ fn run() -> Result<()> {
     let mut dropping = false;
     let mut hold = Instant::now();
     // A newcomer has yet to learn that it opens, so the first time it does so by itself.
+    // When another app opened the controls. The mouse still has to get here, so they wait for it.
+    let mut called: Option<Instant> = None;
     let mut greet = (!app.cfg.welcomed).then(Instant::now);
     let mut hidden = false;
     let mut checked = Instant::now();
@@ -501,6 +515,17 @@ fn run() -> Result<()> {
                 }
                 Ev::Blur => app.ui.focus = None,
                 Ev::Wake => {}
+                Ev::Show if hidden => {}
+                Ev::Show if app.open && app.view.tab == Tab::Controls && !app.view.settings => {
+                    called = None;
+                    app.set_open(false);
+                }
+                Ev::Show => {
+                    app.set_open(true);
+                    app.view.settings = false;
+                    app.view.tab = Tab::Controls;
+                    called = Some(Instant::now());
+                }
                 #[cfg(debug_assertions)]
                 Ev::Report => perf.report(1000.0 / 165.0),
                 Ev::Drag(d) => match d {
@@ -602,7 +627,10 @@ fn run() -> Result<()> {
                 n.pin.is_some() || n.busy.as_ref().is_some_and(|b| n.list.iter().any(|f| f.id == *b && !f.known))
             };
             let busy = pairing || app.view.offered.is_some_and(|t| t.elapsed() < Duration::from_secs(20) && hub.lock().lan.offer.is_some()) || dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
-            if inside || busy || greet.is_some() {
+            if inside || called.is_some_and(|t| t.elapsed() > Duration::from_secs(6)) {
+                called = None;
+            }
+            if inside || busy || greet.is_some() || called.is_some() {
                 away = None;
             } else {
                 let t = *away.get_or_insert_with(Instant::now);

@@ -17,6 +17,7 @@ mod panels;
 mod reminders;
 mod everyday;
 mod festive;
+mod legends;
 mod season;
 mod settings;
 mod shelf;

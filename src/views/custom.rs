@@ -4,8 +4,9 @@ use super::settings::{country, panels, pills, row, slider, tabs};
 use super::*;
 use crate::store::Look;
 
-/// The first scenes are festive ones, the others belong to no day.
-const FESTIVE: usize = 18;
+/// The scenes that belong to no day, and the festive ones, by their place in the stored list.
+const DAILY: [usize; 11] = [27, 28, 18, 19, 20, 21, 22, 23, 24, 25, 26];
+const FESTIVE: [usize; 20] = [0, 1, 2, 3, 4, 5, 6, 29, 30, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 fn head(cx: &mut Cx, view: R, y: &mut f32, s: &str) {
     cx.ui.g.text(s, r(view.x + 20.0, *y, 300.0, 24.0), St(14.0, 400, true), DIM, Al::L);
@@ -158,11 +159,12 @@ pub fn page(cx: &mut Cx, view: R, y: &mut f32) {
         cx.c.decor = i;
     }
     let one = c.decor.wrapping_sub(2);
-    if let Some(i) = row(cx, view, y, 57, "For every day", "Shows this scene all the time.", &SCENE_NAMES[FESTIVE..], one.wrapping_sub(FESTIVE)) {
-        (cx.c.decor, cx.c.look.middle) = (i + FESTIVE + 2, 0);
+    let at = |l: &[usize]| l.iter().position(|i| *i == one).unwrap_or(usize::MAX);
+    if let Some(i) = row(cx, view, y, 57, "For every day", "Shows this scene all the time.", &DAILY.map(|i| SCENE_NAMES[i]), at(&DAILY)) {
+        (cx.c.decor, cx.c.look.middle) = (DAILY[i] + 2, 0);
     }
-    if let Some(i) = row(cx, view, y, 9, "Festive, every day", "Keeps one of the festive scenes on.", &SCENE_NAMES[..FESTIVE], one) {
-        (cx.c.decor, cx.c.look.middle) = (i + 2, 0);
+    if let Some(i) = row(cx, view, y, 9, "Festive, every day", "Keeps one of the festive scenes on.", &FESTIVE.map(|i| SCENE_NAMES[i]), at(&FESTIVE)) {
+        (cx.c.decor, cx.c.look.middle) = (FESTIVE[i] + 2, 0);
     }
     country(cx, view, y);
     let about = season::still(cx).unwrap_or("The scenes, the sky and the weather.");
@@ -232,6 +234,10 @@ mod tests {
         c.look.accent = Some(0.2);
         reset(&mut c);
         assert_eq!(c, Config { city: "Kochi".into(), lyrics: 2, ..Default::default() });
-        assert!(SIZE_ORDER.len() == SIZES.len() && SCENE_NAMES[FESTIVE] == "Race car");
+        assert_eq!(SIZE_ORDER.len(), SIZES.len());
+        // Every scene can be picked, and only once.
+        let mut all: Vec<_> = DAILY.into_iter().chain(FESTIVE).collect();
+        all.sort();
+        assert!(all.into_iter().eq(0..SCENE_NAMES.len()));
     }
 }

@@ -3,6 +3,7 @@
 
 use super::everyday::*;
 use super::festive::*;
+use super::legends::*;
 use super::*;
 use crate::anim::smooth;
 use crate::world::{Fest, Scene, Scene::*, SCENES};
@@ -45,7 +46,7 @@ pub fn season(cx: &mut Cx, b: R) {
     let still = still(cx).is_some();
     let t = if still { 5.2 } else { (cx.ui.now % 7200.0) as f32 };
     if !still {
-        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins | Race | Tire | Rocket | Ball | Heartbeat) { 1.0 / 41.0 } else { 1.0 / 33.0 };
+        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins | Race | Tire | Rocket | Ball | Heartbeat | Duel | Dragon) { 1.0 / 41.0 } else { 1.0 / 33.0 };
     }
     // On a see-through notch nothing can be painted over, so there the whole frame is drawn again.
     let solid = !cx.ui.g.glass;
@@ -85,6 +86,10 @@ pub fn season(cx: &mut Cx, b: R) {
         Fish => fish(g, b, t),
         Campfire => campfire(g, b, t),
         Heartbeat => heartbeat(g, b, t),
+        Duel => duel(g, b, t),
+        Dragon => dragon(g, b, t),
+        Onam => onam(g, b, t),
+        Vishu => vishu(g, b, t),
     }
     g.unclip();
 }
