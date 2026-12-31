@@ -18,6 +18,8 @@ mod icons;
 mod install;
 mod log;
 mod keep;
+mod lan;
+mod latin;
 mod lyrics;
 mod media;
 mod net;
@@ -165,7 +167,7 @@ fn place(size: usize) -> (i32, i32, i32, i32, f32) {
         let (mut dx, mut dy) = (96, 96);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let b = mi.rcMonitor;
-        let mut z = dx as f32 / 96.0 * [0.54, 0.62, 0.72][size.min(2)];
+        let mut z = dx as f32 / 96.0 * [0.54, 0.62, 0.72, 0.47, 0.84][size.min(4)];
         z = z.min((b.right - b.left) as f32 / WIN_W);
         let (w, h) = ((WIN_W * z).ceil() as i32, (WIN_H * z).ceil() as i32);
         (b.left + (b.right - b.left - w) / 2, b.top, w, h, z)
@@ -288,6 +290,7 @@ fn run() -> Result<()> {
     let (update, r11) = channel();
     let (notify, r12) = channel();
     let (fans, r14) = channel();
+    let (lan, r15) = channel();
     // The names show up in debuggers and profilers.
     let go = |name: &str, f: Box<dyn FnOnce(std::sync::Arc<Hub>) + Send>| {
         let h = hub.clone();
@@ -313,6 +316,7 @@ fn run() -> Result<()> {
     go("chats", Box::new(chats::run));
     go("osd", Box::new(osd::run));
     go("battery", Box::new(|h| battery::run(h)));
+    go("lan", Box::new(|h| lan::run(h, r15)));
     go("fans", Box::new(|h| fans::run(h, r14)));
     let _ = (update.send(update::Ask::Auto(cfg.auto_update)), notify.send(notify::Say::Start(cfg.notices, cfg.banners)));
     if std::env::args().any(|a| a == "--updated") {
@@ -332,7 +336,7 @@ fn run() -> Result<()> {
     if !cfg.city.is_empty() {
         let _ = ask.send(Ask::City(cfg.city.clone()));
     }
-    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, fans };
+    let cmd = Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, fans, lan };
     if cfg.night || cfg.mono {
         let _ = cmd.night.send(night::Look { night: cfg.night, warmth: cfg.warmth, mono: cfg.mono, dim: 0.0, slow: false });
     }
@@ -355,6 +359,10 @@ fn run() -> Result<()> {
     let mut last = Instant::now();
     let mut dirty = true;
     let mut region = (0, 0, 0, 0);
+    // Where the tabs of a browser are looked for now.
+    let mut strip = None;
+    // Whether other computers can send files here, and whether they are looked for now.
+    let (mut share, mut looking) = (false, false);
     let mut hover: Option<Instant> = None;
     let mut away: Option<Instant> = None;
     let mut dropping = false;
@@ -525,8 +533,9 @@ fn run() -> Result<()> {
         app.cfg.shelf.retain(|p| !gone.contains(p));
         let slit = hub.maximized.load(Relaxed);
         let browser = hub.browser.load(Relaxed);
-        if (slit, browser) != (app.slit, app.browser) {
-            (app.slit, app.browser) = (slit, browser);
+        let clear = hub.clear.load(Relaxed);
+        if (slit, browser, clear) != (app.slit, app.browser, app.clear) {
+            (app.slit, app.browser, app.clear) = (slit, browser, clear);
             dirty = true;
         }
         for (why, v) in picked {
@@ -557,7 +566,7 @@ fn run() -> Result<()> {
         if let Some(t) = hover {
             if !inside {
                 hover = None;
-            } else if t.elapsed() > Duration::from_millis(70) {
+            } else if t.elapsed() > Duration::from_millis(app.cfg.look.open_after as u64) {
                 hover = None;
                 app.visit();
                 hold = Instant::now();
@@ -577,12 +586,12 @@ fn run() -> Result<()> {
                 let n = &hub.lock().near;
                 n.pin.is_some() || n.busy.as_ref().is_some_and(|b| n.list.iter().any(|f| f.id == *b && !f.known))
             };
-            let busy = pairing || dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
+            let busy = pairing || app.view.offered.is_some_and(|t| t.elapsed() < Duration::from_secs(20) && hub.lock().lan.offer.is_some()) || dropping || app.ui.dragging() || typing || (app.view.phone && app.view.share.as_ref().is_some_and(|s| s.waiting())) || app.view.timer_rang.is_some_and(|t| app.ui.now - t < 12.0) || (app.view.reminded.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) && app.cfg.reminders.iter().any(|r| r.due <= remind::now()));
             if inside || busy || greet.is_some() {
                 away = None;
             } else {
                 let t = *away.get_or_insert_with(Instant::now);
-                if t.elapsed() > Duration::from_millis(200) && hold.elapsed() > Duration::from_millis(500) {
+                if t.elapsed() > Duration::from_millis(app.cfg.look.close_after as u64) && hold.elapsed() > Duration::from_millis(500) {
                     app.set_open(false);
                     away = None;
                     dirty = true;
@@ -592,6 +601,17 @@ fn run() -> Result<()> {
             away = None;
         }
         hub.levels.store(app.cfg.knob_note, Relaxed);
+        if share != app.cfg.lan {
+            share = app.cfg.lan;
+            let _ = app.cmd.lan.send(lan::Ask::On(share));
+            looking = false;
+        }
+        let look = share && app.open && app.view.lan && app.view.tab == views::Tab::Shelf;
+        if look != looking {
+            looking = look;
+            let _ = app.cmd.lan.send(lan::Ask::Look(look));
+        }
+        app.offered(hidden);
         let news = app.cfg.agent_note && !app.cfg.quiet;
         if hub.agent_news.swap(news, Relaxed) != news {
             hub.turned();
@@ -724,6 +744,11 @@ fn run() -> Result<()> {
         drawn = Instant::now();
         HAND.set((app.ui.hand && app.open) || app.noting());
 
+        let look = app.strip().map(|s| [x + (s.x * z) as i32, y + (s.y * z) as i32, (s.w * z) as i32, (s.h * z) as i32]);
+        if look != strip {
+            strip = look;
+            *hub.strip.lock().unwrap_or_else(|e| e.into_inner()) = look;
+        }
         let a = app.area;
         let rg = ((a.x * z).floor() as i32, (a.y * z).floor() as i32, ((a.x + a.w) * z).ceil() as i32, ((a.y + a.h) * z).ceil() as i32);
         if rg != region {
@@ -815,6 +840,7 @@ fn run() -> Result<()> {
                         }
                     }
                     app.view.phone = app.view.share.is_some();
+                    app.view.lan = false;
                     app.view.share_failed = !app.view.phone;
                 }
                 Action::Log(keep, send) => {

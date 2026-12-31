@@ -29,51 +29,63 @@ pub fn overlay(cx: &mut Cx) {
         cx.v.settings = false;
     }
 
+    // Two pages: how it works, and how it looks.
+    let mut x = b.x + b.w - 52.0;
+    for (i, s) in ["Customize", "Settings"].into_iter().enumerate() {
+        let st = St(15.5, 600, false);
+        let w = cx.ui.g.measure(s, st) + 26.0;
+        x -= w + 4.0;
+        if cx.ui.pill(("setpage", i), r(x, b.y + 8.0, w, 32.0), s, cx.v.custom == (i == 0), st) {
+            cx.v.custom = i == 0;
+            cx.ui.focus = None;
+        }
+    }
+
     let view = r(b.x, b.y + 48.0, b.w, b.h - 56.0);
-    let total = cx.v.settings_h;
-    let off = cx.ui.scroller("settings", view, total, view.h, 90.0);
+    let page = cx.v.custom as usize;
+    let total = cx.v.settings_h[page].max(view.h + 1.0);
+    let off = cx.ui.scroller(["settings", "customize"][page], view, total, view.h, 90.0);
     cx.ui.g.clip(view);
     let mut y = view.y + 10.0 - off;
-    let old = (cx.c.shape, cx.c.size);
-    news(cx, view, &mut y);
-    cx.ui.g.text("APPEARANCE", r(b.x + 20.0, y, 300.0, 24.0), St(14.0, 400, true), DIM, Al::L);
-    y += 32.0;
+    let old = (cx.c.shape, cx.c.size, cx.c.look.tall);
+    if page == 1 {
+        custom::page(cx, view, &mut y);
+    } else {
+        works(cx, view, &mut y);
+    }
+    cx.v.settings_h[page] = y - view.y + off + 4.0;
+    cx.ui.g.unclip();
+    let bar = view.h * view.h / total;
+    cx.ui.g.rect(r(b.x + b.w - 9.0, view.y + (view.h - bar) * off / (total - view.h), 5.0, bar), 2.5, FG.a(0.25));
+    if (cx.c.shape, cx.c.size, cx.c.look.tall) != old {
+        cx.act.push(Action::Layout);
+    }
+}
+
+/// How the notch works.
+fn works(cx: &mut Cx, view: R, y: &mut f32) {
+    const NO_YES: [&str; 2] = ["Off", "On"];
+    news(cx, view, y);
     let c = cx.c.clone();
-    if let Some(i) = row(cx, view, &mut y, 0, "Shape", "A floating island, or a notch at the top edge. Over browsers it is always an island.", &SHAPES, c.shape) {
-        cx.c.shape = i;
+    if let Some(i) = row(cx, view, y, 40, "Open where I left it", "On the same page as last time, after a restart too. Off starts at the first page.", &NO_YES, c.keep_place as usize) {
+        cx.c.keep_place = i == 1;
     }
-    if let Some(i) = row(cx, view, &mut y, 1, "Surface", "The notch's colour. The soft themes each bring their own accent and edge.", &SURFACES, c.surface) {
-        cx.c.surface = i;
+    let about = "A notch, but an island where a tab is behind it. It looks at that spot and keeps nothing.";
+    if let Some(i) = row(cx, view, y, 41, "Over browsers", about, &["Always an island", "Make way for tabs"], c.yield_tabs as usize) {
+        cx.c.yield_tabs = i == 1;
     }
-    if let Some(i) = row(cx, view, &mut y, 2, "Progress bar", "How the card shows how far the song has played.", &PROGRESS, c.progress) {
-        cx.c.progress = i;
-    }
-    if let Some(i) = row(cx, view, &mut y, 3, "Visualizer", "What moves on the closed island while something plays.", &VISUALS, c.visualizer) {
-        cx.c.visualizer = i;
-    }
-    if let Some(i) = row(cx, view, &mut y, 10, "Lyrics", "Words that follow the song. Looks up its title and artist on lrclib.net.", &["Off", "Music tab", "Music tab and notch"], c.lyrics) {
+    if let Some(i) = row(cx, view, y, 10, "Lyrics", "Words that follow the song. Looks up its title and artist on lrclib.net.", &["Off", "Music tab", "Music tab and notch"], c.lyrics) {
         cx.c.lyrics = i;
     }
-    if let Some(i) = row(cx, view, &mut y, 8, "Decoration", "A small scene beside the clock on your country's festive days.", &["Off", "On the day"], c.decor) {
-        cx.c.decor = i;
+    if c.lyrics > 0 {
+        if let Some(i) = row(cx, view, y, 42, "Long lines of lyrics", "Slide along with the song, so that the last words are seen too.", &["Cut off", "Slide"], c.slide_words as usize) {
+            cx.c.slide_words = i == 1;
+        }
+        if let Some(i) = row(cx, view, y, 43, "Hindi, Tamil and other Indian lyrics", "The same words in English letters. Malayalam always stays in Malayalam.", &["Their own letters", "English letters"], c.latin_words as usize) {
+            cx.c.latin_words = i == 1;
+        }
     }
-    if let Some(i) = row(cx, view, &mut y, 9, "Keep one on", "Shows this scene every day instead.", &SCENE_NAMES, c.decor.wrapping_sub(2)) {
-        cx.c.decor = i + 2;
-    }
-    let about = season::still(cx).unwrap_or("The festive scenes, the sky and the weather.");
-    if let Some(i) = row(cx, view, &mut y, 20, "Moving scenes", about, &["Follow Windows and battery", "Always move"], c.always_move as usize) {
-        cx.c.always_move = i == 1;
-    }
-    if let Some(i) = row(cx, view, &mut y, 21, "Frame rate", "Fewer frames use less power. As the screen is the smoothest.", &["As the screen", "60 on battery", "60 fps", "30 fps"], c.fps) {
-        cx.c.fps = i;
-        crate::log::count("frame rate setting", i as i64);
-    }
-    country(cx, view, &mut y);
-    if let Some(i) = row(cx, view, &mut y, 4, "Size", "How large the notch and its text are.", &SIZES, c.size) {
-        cx.c.size = i;
-    }
-    tabs(cx, view, &mut y);
-    if let Some(i) = row(cx, view, &mut y, 5, "Clock", "How the time is written.", &["12-hour", "24-hour"], c.clock24 as usize) {
+    if let Some(i) = row(cx, view, y, 5, "Clock", "How the time is written.", &["12-hour", "24-hour"], c.clock24 as usize) {
         cx.c.clock24 = i == 1;
     }
     let why = cx.s.silent;
@@ -92,23 +104,27 @@ pub fn overlay(cx: &mut Cx) {
         opts.push("Allow in Windows");
     }
     let cur = ORDER.iter().position(|o| *o == c.notices).unwrap_or(0);
-    if let Some(i) = row(cx, view, &mut y, 18, "Messages from other apps", about, &opts, cur) {
+    if let Some(i) = row(cx, view, y, 18, "Messages from other apps", about, &opts, cur) {
         if let Some(w) = why.filter(|_| i == 4) {
             cx.act.push(Action::Open(w.page().into()));
         } else {
             chat_ask::choose(cx, ORDER[i]);
         }
     }
-    if let Some(i) = row(cx, view, &mut y, 24, "Coding agents", "Says when Claude, Codex or Antigravity is done or needs your input.", &["Off", "On"], c.agent_note as usize) {
+    if let Some(i) = row(cx, view, y, 24, "Coding agents", "Says when Claude, Codex or Antigravity is done or needs your input.", &["Off", "On"], c.agent_note as usize) {
         cx.c.agent_note = i == 1;
     }
-    if let Some(i) = row(cx, view, &mut y, 19, "Headphones and Bluetooth", "Says so when they connect or disconnect, with the battery level if known.", &["Off", "On"], c.device_note as usize) {
+    if let Some(i) = row(cx, view, y, 19, "Headphones and Bluetooth", "Says so when they connect or disconnect, with the battery level if known.", &["Off", "On"], c.device_note as usize) {
         cx.c.device_note = i == 1;
     }
-    if let Some(i) = row(cx, view, &mut y, 23, "Volume and brightness", "Shows the level in the closed notch, in place of Windows' own display.", &["Off", "On"], c.knob_note as usize) {
+    if let Some(i) = row(cx, view, y, 23, "Volume and brightness", "Shows the level in the closed notch, in place of Windows' own display.", &["Off", "On"], c.knob_note as usize) {
         cx.c.knob_note = i == 1;
     }
-    if let Some(i) = row(cx, view, &mut y, 11, "Clipboard history", "Kept on this PC only, encrypted for your Windows account.", &["Forget on restart", "Keep"], c.keep_clips as usize) {
+    let about = "With PCs on the same Wi-Fi or cable, from the shelf page. You are asked before a file arrives.";
+    if let Some(i) = row(cx, view, y, 46, "Files between computers", about, &["Off", "On"], c.lan as usize) {
+        cx.c.lan = i == 1;
+    }
+    if let Some(i) = row(cx, view, y, 11, "Clipboard history", "Kept on this PC only, encrypted for your Windows account.", &["Forget on restart", "Keep"], c.keep_clips as usize) {
         cx.c.keep_clips = i == 1;
         cx.v.clips_at = Some(std::time::Instant::now());
     }
@@ -120,12 +136,12 @@ pub fn overlay(cx: &mut Cx) {
         format!("{} to {}", t(a), t(b))
     });
     let about = if c.city.is_empty() { "Slowly darkens the picture. Without a weather city, sunset is 6:30 PM." } else { "Slowly darkens the picture, and brings it back in the morning." };
-    if let Some(i) = row(cx, view, &mut y, 14, "Dim at night", about, &["Off", "Sunset to sunrise", &hours[0], &hours[1]], c.dim_at) {
+    if let Some(i) = row(cx, view, y, 14, "Dim at night", about, &["Off", "Sunset to sunrise", &hours[0], &hours[1]], c.dim_at) {
         cx.c.dim_at = i;
         crate::log::count("dim at night", i as i64);
     }
     if c.dim_at > 0 {
-        if let Some(i) = row(cx, view, &mut y, 15, "How dim", "You can still move the brightness slider at any time.", &["A little", "Medium", "A lot"], c.dim_by) {
+        if let Some(i) = row(cx, view, y, 15, "How dim", "You can still move the brightness slider at any time.", &["A little", "Medium", "A lot"], c.dim_by) {
             cx.c.dim_by = i;
         }
     }
@@ -137,7 +153,7 @@ pub fn overlay(cx: &mut Cx) {
         (false, true) => (&["Off", "On", "Show the file"], 1),
         (false, false) => (&["Off", "On"], 0),
     };
-    if let Some(i) = row(cx, view, &mut y, 13, "Problem log", "No personal information, and only to improve the app. Off deletes it.", opts, cur) {
+    if let Some(i) = row(cx, view, y, 13, "Problem log", "No personal information, and only to improve the app. Off deletes it.", opts, cur) {
         if on && i == opts.len() - 1 {
             cx.act.push(Action::ShowLog);
         } else {
@@ -145,7 +161,7 @@ pub fn overlay(cx: &mut Cx) {
         }
     }
     let about = if on { "Opens a form on GitHub, and shows the log so that you can attach it." } else { "Opens a form on GitHub. Nothing is sent until you post it." };
-    if row(cx, view, &mut y, 16, "Report a problem", about, &["Open the form"], 9).is_some() {
+    if row(cx, view, y, 16, "Report a problem", about, &["Open the form"], 9).is_some() {
         cx.act.push(Action::Open(crate::log::form()));
         if on {
             cx.act.push(Action::ShowLog);
@@ -160,7 +176,7 @@ pub fn overlay(cx: &mut Cx) {
         _ => "Off: it neither looks nor installs until you ask.",
     };
     let opts: &[&str] = if state.news() { &["On", "Off"] } else { &["On", "Off", "Check now"] };
-    match row(cx, view, &mut y, 17, "Automatic updates", about, opts, !c.auto_update as usize) {
+    match row(cx, view, y, 17, "Automatic updates", about, opts, !c.auto_update as usize) {
         Some(2) if state != State::Looking => {
             let _ = cx.cmd.update.send(Ask::Check);
         }
@@ -171,19 +187,12 @@ pub fn overlay(cx: &mut Cx) {
         _ => {}
     }
     let auto = cx.v.autostart as usize;
-    if let Some(i) = row(cx, view, &mut y, 6, "Start with Windows", "Open the notch when you sign in.", &["Off", "On"], auto) {
+    if let Some(i) = row(cx, view, y, 6, "Start with Windows", "Open the notch when you sign in.", &["Off", "On"], auto) {
         cx.v.autostart = i == 1;
         cx.act.push(Action::Autostart(i == 1));
     }
-    if row(cx, view, &mut y, 7, "Close the notch", "Stops it until you open it again.", &["Quit"], 9).is_some() {
+    if row(cx, view, y, 7, "Close the notch", "Stops it until you open it again.", &["Quit"], 9).is_some() {
         cx.act.push(Action::Quit);
-    }
-    cx.v.settings_h = y - view.y + off + 4.0;
-    cx.ui.g.unclip();
-    let bar = view.h * view.h / total;
-    cx.ui.g.rect(r(b.x + b.w - 9.0, view.y + (view.h - bar) * off / (total - view.h), 5.0, bar), 2.5, FG.a(0.25));
-    if (cx.c.shape, cx.c.size) != old {
-        cx.act.push(Action::Layout);
     }
 }
 
@@ -205,86 +214,123 @@ fn news(cx: &mut Cx, view: R, y: &mut f32) {
     }
 }
 
-/// The tabs as tiles: click one to hide or show it, drag it to another place.
-fn tabs(cx: &mut Cx, view: R, y: &mut f32) {
-    const STEP: f32 = 67.0;
+/// What somebody did to a row of tiles.
+#[derive(Default)]
+pub struct Moved {
+    pub order: Option<Vec<String>>,
+    pub clicked: Option<usize>,
+    pub reset: bool,
+}
+/// Things as tiles, each with its key, sign, name and whether it is shown: click one to hide or show it, drag it to
+/// another place.
+#[allow(clippy::too_many_arguments)]
+pub fn tiles(cx: &mut Cx, view: R, y: &mut f32, tag: &'static str, n: usize, name: &str, about: &str, list: &[(String, &'static str, &str, bool)], changed: bool) -> Moved {
+    let step = (604.0 / list.len() as f32).min(86.0);
     let left = view.x + 20.0;
-    let changed = !cx.c.tab_order.is_empty() || !cx.c.tab_hidden.is_empty();
     let top = *y + 54.0;
-    let list = arranged(cx.c);
-    let key = |t: Tab| format!("{t:?}");
+    let mut out = Moved::default();
     if top < view.y + view.h && top + 66.0 > view.y {
+        // The place of each is kept under its name, which stays the same while the order changes.
+        let id = |k: &str| (tag, k.bytes().fold(7usize, |a, b| (a * 31 + b as usize) % 1_000_003));
         // The one being carried is drawn last, over the others.
         let carried = cx.v.carry.filter(|c| c.3).map(|c| c.0);
         let mut order: Vec<usize> = (0..list.len()).collect();
-        order.sort_by_key(|i| Some(list[*i].0) == carried);
+        order.sort_by_key(|i| Some(id(&list[*i].0)) == carried);
         for i in order {
-            let (tab, icon, on) = list[i];
-            let n = tab as usize;
-            let home = left + i as f32 * STEP;
-            let mut x = cx.slide(("tabset", n), home);
-            let b = r(x, top, STEP - 6.0, 62.0);
+            let (key, icon, label, on) = &list[i];
+            let id = id(key);
+            let home = left + i as f32 * step;
+            let mut x = cx.slide(id, home);
+            let b = r(x, top, step - 6.0, 62.0);
             let cut = b.y.max(view.y);
-            let h = cx.ui.hit(("tabset", n), r(b.x, cut, b.w, (b.y + b.h).min(view.y + view.h) - cut));
+            let h = cx.ui.hit(id, r(b.x, cut, b.w, (b.y + b.h).min(view.y + view.h) - cut));
             let mouse = cx.ui.inp.x;
             if h.pressed {
-                cx.v.carry = Some((tab, mouse - x, mouse, false));
+                cx.v.carry = Some((id, mouse - x, mouse, false));
             }
-            if let Some((_, grab, from, moved)) = cx.v.carry.filter(|c| c.0 == tab && h.held) {
+            if let Some((_, grab, from, moved)) = cx.v.carry.filter(|c| c.0 == id && h.held) {
                 let moved = moved || (mouse - from).abs() > 6.0;
-                cx.v.carry = Some((tab, grab, from, moved));
+                cx.v.carry = Some((id, grab, from, moved));
                 if moved {
-                    x = (mouse - grab).clamp(left - 8.0, left + STEP * (list.len() - 1) as f32 + 8.0);
+                    x = (mouse - grab).clamp(left - 8.0, left + step * (list.len() - 1) as f32 + 8.0);
                     // From here it glides home when let go.
-                    cx.v.slides.insert(("tabset", n), x);
-                    let to = (((x - left) / STEP).round().max(0.0) as usize).min(list.len() - 1);
+                    cx.v.slides.insert(id, x);
+                    let to = (((x - left) / step).round().max(0.0) as usize).min(list.len() - 1);
                     if to != i {
-                        let mut l: Vec<String> = list.iter().map(|t| key(t.0)).collect();
+                        let mut l: Vec<String> = list.iter().map(|t| t.0.clone()).collect();
                         let k = l.remove(i);
                         l.insert(to, k);
-                        cx.c.tab_order = l;
+                        out.order = Some(l);
                     }
                 } else if h.clicked {
-                    let shown = list.iter().filter(|t| t.2).count();
-                    if !on {
-                        cx.c.tab_hidden.retain(|k| *k != key(tab));
-                    } else if shown > 1 {
-                        cx.c.tab_hidden.push(key(tab));
-                    }
+                    out.clicked = Some(i);
                 }
             }
-            let up = cx.ui.fade(("tabup", n), carried == Some(tab), 18.0);
-            let a = cx.ui.fade(("tabshow", n), on, 18.0);
+            let up = cx.ui.fade((tag, id.1 + 2_000_000), carried == Some(id), 18.0);
+            let a = cx.ui.fade((tag, id.1 + 4_000_000), *on, 18.0);
             let b = r(x, top - 3.0 * up, b.w, b.h);
             cx.ui.g.rect(b, 14.0, hex(0x050505));
             cx.ui.g.rect(b, 14.0, WARM.mix(FG, 0.06 * h.t + 0.1 * up).a(0.25 + 0.75 * a));
             let c = FAINT.mix(FG, a);
             cx.ui.g.icon(icon, b.cx(), b.y + 23.0, 22.0, c.a(0.45 + 0.55 * a));
-            cx.ui.g.text(tab.label(), r(b.x - 4.0, b.y + 38.0, b.w + 8.0, 18.0), St(12.5, 500, false), c.a(0.6 + 0.4 * a), Al::C);
-        }
-        if !cx.ui.inp.down {
-            cx.v.carry = None;
+            cx.ui.g.text(label, r(b.x - 4.0, b.y + 38.0, b.w + 8.0, 18.0), St(12.5, 500, false), c.a(0.6 + 0.4 * a), Al::C);
         }
     }
-    *y += 70.0;
-    // The tiles take the place of the first line of choices.
-    let opts: &[&str] = if changed { &["Back to the usual"] } else { &[] };
-    let at = *y - 70.0;
-    if at < view.y + view.h && at + 46.0 > view.y {
-        cx.ui.g.text("Tabs", r(left, at, 560.0, 24.0), St(17.0, 600, false), FG, Al::L);
-        cx.ui.g.text("Click one to hide or show it. Drag it to move it.", r(left, at + 22.0, 610.0, 22.0), St(15.5, 400, false), DIM, Al::L);
+    title(cx, view, *y, name, about);
+    *y += 124.0;
+    out.reset = changed && pills(cx, view, y, n * 32, &["Back to the usual"], 9).is_some();
+    line(cx, view, y);
+    out
+}
+/// Shows or hides `key`.
+fn flip(l: &mut Vec<String>, key: &str) {
+    let n = l.len();
+    l.retain(|k| k != key);
+    if l.len() == n {
+        l.push(key.into());
     }
-    *y += 54.0;
-    if changed && pills(cx, view, y, 21 * 32, opts, 9).is_some() {
+}
+pub fn tabs(cx: &mut Cx, view: R, y: &mut f32) {
+    let all = arranged(cx.c);
+    let list: Vec<_> = all.iter().map(|t| (format!("{:?}", t.0), t.1, t.0.label(), t.2)).collect();
+    let changed = !cx.c.tab_order.is_empty() || !cx.c.tab_hidden.is_empty();
+    let m = tiles(cx, view, y, "tabset", 44, "Tabs", "Click one to hide or show it. Drag it to move it.", &list, changed);
+    if let Some(i) = m.clicked {
+        let on = all[i].2;
+        if !on && all[i].0 == Tab::Widgets && !board::panels(cx.c).iter().any(|p| p.3) {
+            // It was gone because it had nothing left to show.
+            cx.c.panel_hidden.clear();
+            cx.c.tab_hidden.retain(|k| *k != list[i].0);
+        } else if !on || all.iter().filter(|t| t.2).count() > 1 {
+            flip(&mut cx.c.tab_hidden, &list[i].0);
+        }
+    }
+    if let Some(l) = m.order {
+        cx.c.tab_order = l;
+    }
+    if m.reset {
         cx.c.tab_order.clear();
         cx.c.tab_hidden.clear();
     }
-    cx.ui.g.rect(r(left, *y + 4.0, 590.0, 1.0), 0.0, FG.a(0.06));
-    *y += 16.0;
+}
+pub fn panels(cx: &mut Cx, view: R, y: &mut f32) {
+    let list: Vec<_> = board::panels(cx.c).into_iter().map(|(p, icon, name, on)| (format!("{p:?}"), icon, name, on)).collect();
+    let changed = !cx.c.panel_order.is_empty() || !cx.c.panel_hidden.is_empty();
+    let m = tiles(cx, view, y, "panelset", 45, "Panels of the widgets tab", "Click one to hide or show it, drag it to move it. The others fill the gap.", &list, changed);
+    if let Some(i) = m.clicked {
+        flip(&mut cx.c.panel_hidden, &list[i].0);
+    }
+    if let Some(l) = m.order {
+        cx.c.panel_order = l;
+    }
+    if m.reset {
+        cx.c.panel_order.clear();
+        cx.c.panel_hidden.clear();
+    }
 }
 
 /// Which country's festivals to show, with a list to pick from.
-fn country(cx: &mut Cx, view: R, y: &mut f32) {
+pub fn country(cx: &mut Cx, view: R, y: &mut f32) {
     let picked = cx.c.country.clone();
     let auto = crate::store::Config { country: String::new(), ..cx.c.clone() };
     let auto = format!("Automatic: {}", crate::world::name(&crate::world::country(&auto)));
@@ -335,7 +381,7 @@ fn country(cx: &mut Cx, view: R, y: &mut f32) {
 }
 
 /// Choices side by side, on as many lines as they need. Moves `y` below them.
-fn pills(cx: &mut Cx, view: R, y: &mut f32, base: usize, opts: &[&str], cur: usize) -> Option<usize> {
+pub fn pills(cx: &mut Cx, view: R, y: &mut f32, base: usize, opts: &[&str], cur: usize) -> Option<usize> {
     let (left, mut out) = (view.x + 22.0, None);
     let mut px = left;
     for (i, s) in opts.iter().enumerate() {
@@ -352,7 +398,8 @@ fn pills(cx: &mut Cx, view: R, y: &mut f32, base: usize, opts: &[&str], cur: usi
         }
         let h = cx.ui.hit(("set", base + i), seen);
         let sel = (i == cur) as i32 as f32;
-        cx.ui.g.rect(b, 16.0, WARM.a(sel.max(h.t * 0.7)));
+        let on = if cx.c.look.accent.is_some() { hex(0x050505).mix(cx.ui.th.mark, 0.3) } else { WARM };
+        cx.ui.g.rect(b, 16.0, on.a(sel.max(h.t * 0.7)));
         cx.ui.g.text(s, b, St(16.0, if i == cur { 600 } else { 400 }, false), DIM.mix(FG, sel.max(h.t)), Al::C);
         if h.clicked {
             out = Some(i);
@@ -362,16 +409,51 @@ fn pills(cx: &mut Cx, view: R, y: &mut f32, base: usize, opts: &[&str], cur: usi
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn row(cx: &mut Cx, view: R, y: &mut f32, n: usize, name: &str, about: &str, opts: &[&str], cur: usize) -> Option<usize> {
-    let x = view.x + 20.0;
-    if *y < view.y + view.h && *y + 46.0 > view.y {
-        cx.ui.g.text(name, r(x, *y, 560.0, 24.0), St(17.0, 600, false), FG, Al::L);
-        cx.ui.g.text(about, r(x, *y + 22.0, 610.0, 22.0), St(15.5, 400, false), DIM, Al::L);
+fn title(cx: &mut Cx, view: R, y: f32, name: &str, about: &str) {
+    if y < view.y + view.h && y + 46.0 > view.y {
+        let x = view.x + 20.0;
+        cx.ui.g.text(name, r(x, y, 560.0, 24.0), St(17.0, 600, false), FG, Al::L);
+        cx.ui.g.text(about, r(x, y + 22.0, 610.0, 22.0), St(15.5, 400, false), DIM, Al::L);
     }
+}
+fn line(cx: &mut Cx, view: R, y: &mut f32) {
+    cx.ui.g.rect(r(view.x + 20.0, *y + 4.0, 590.0, 1.0), 0.0, FG.a(0.06));
+    *y += 16.0;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn row(cx: &mut Cx, view: R, y: &mut f32, n: usize, name: &str, about: &str, opts: &[&str], cur: usize) -> Option<usize> {
+    title(cx, view, *y, name, about);
     *y += 52.0;
     let out = pills(cx, view, y, n * 32, opts, cur);
-    cx.ui.g.rect(r(x, *y + 4.0, 590.0, 1.0), 0.0, FG.a(0.06));
-    *y += 16.0;
+    line(cx, view, y);
     out
+}
+
+/// A slider from `lo` to `hi`, with its value in words beside it. `hues` paints the rainbow on it.
+#[allow(clippy::too_many_arguments)]
+pub fn slider(cx: &mut Cx, view: R, y: &mut f32, n: usize, name: &str, about: &str, says: &str, v: f32, (lo, hi): (f32, f32), hues: bool) -> Option<f32> {
+    title(cx, view, *y, name, about);
+    let b = r(view.x + 22.0, *y + 52.0, 480.0, 32.0);
+    *y += 90.0;
+    line(cx, view, y);
+    let cut = b.y.max(view.y);
+    let seen = r(b.x, cut, b.w, (b.y + b.h).min(view.y + view.h) - cut);
+    if seen.h <= 0.0 {
+        return None;
+    }
+    let (h, to) = cx.ui.slide(("setslide", n), seen);
+    let p = to.unwrap_or(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+    let t = r(b.x, b.cy() - 4.0, b.w, 8.0);
+    let x = t.x + 9.0 + (t.w - 18.0) * p;
+    if hues {
+        let stops: Vec<_> = (0..=6).map(|i| (i as f32 / 6.0, hsv(i as f32 / 6.0, 0.6, 0.95))).collect();
+        cx.ui.g.gradient(t, 4.0, (t.x, 0.0), (t.x + t.w, 0.0), &stops);
+    } else {
+        cx.ui.g.rect(t, 4.0, FG.a(0.14));
+        cx.ui.g.rect(r(t.x, t.y, x - t.x, t.h), 4.0, cx.ui.th.mark.a(0.8));
+    }
+    cx.ui.g.circle(x, b.cy(), 9.0 + h.t, FG);
+    cx.ui.g.text(says, r(b.x + b.w + 14.0, b.y, 110.0, b.h), St(16.0, 600, false), FG, Al::L);
+    to.map(|p| lo + (hi - lo) * p)
 }

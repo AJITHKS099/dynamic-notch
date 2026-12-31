@@ -10,26 +10,93 @@ fn filetime_secs() -> u64 {
 
 const CLOCK: St = St(24.0, 600, false);
 
+/// What each end of the closed notch can show. The order is stored in people's settings.
+pub const LEFT: [&str; 5] = ["Time", "Time and date", "Date", "Battery", "Nothing"];
+pub const MIDDLE: [&str; 3] = ["Decoration", "Date", "Nothing"];
+pub const RIGHT: [&str; 4] = ["Battery", "Date", "Time", "Nothing"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bit {
+    Time,
+    Both,
+    Date,
+    Battery,
+    None,
+}
+fn ends(c: &Config) -> (Bit, Bit) {
+    let l = [Bit::Time, Bit::Both, Bit::Date, Bit::Battery, Bit::None];
+    let r = [Bit::Battery, Bit::Date, Bit::Time, Bit::None];
+    // Switched off means gone from either end.
+    let kept = |b| match b {
+        Bit::Time if !c.look.clock => Bit::None,
+        Bit::Both if !c.look.clock => Bit::Date,
+        Bit::Battery if !c.look.battery => Bit::None,
+        b => b,
+    };
+    (kept(l[c.look.left.min(4)]), kept(r[c.look.right.min(3)]))
+}
+/// The words for it, in their style and colour.
+fn says(b: Bit, s: &Shared, c: &Config) -> Option<(String, St, Col)> {
+    let time = || {
+        let (h, m, _) = super::widgets::local_time();
+        super::widgets::hm(h, m, c.clock24).0
+    };
+    let date = || {
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        format!("{} {}", ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.wDayOfWeek as usize % 7], t.wDay)
+    };
+    let small = St(22.0, 500, false);
+    Some(match b {
+        Bit::Time => (time(), CLOCK, FG),
+        Bit::Both => (format!("{}  {}", time(), date()), CLOCK, FG),
+        Bit::Date => (date(), small, FG),
+        Bit::Battery => {
+            let (p, ac) = s.sys.battery?;
+            (format!("{p}%"), small, if ac { GREEN } else if p <= 20 { RED } else { FG })
+        }
+        Bit::None => return None,
+    })
+}
+/// Every digit counts alike, so that the notch keeps still while the minutes pass.
+fn room(g: &mut Gfx, w: &(String, St, Col)) -> f32 {
+    let t: String = w.0.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    g.measure(&t, w.1)
+}
+
 /// Width at rest; the slit is half of the plain one.
 pub fn idle_width(g: &mut Gfx, s: &Shared, c: &Config, v: &View, slit: bool) -> f32 {
     if !slit && super::lyrics::on_notch(s, c, v) {
-        560.0
-    } else if s.obs.rec.is_some() || s.obs.live.is_some() || s.media.is_some() || s.sys.call.is_some() || v.timer.is_some() {
-        397.0
-    } else if slit {
-        330.0
-    } else if super::season::any(s, c) || v.sending.is_some() {
-        // Room for a scene beside the microphone and camera.
-        372.0
-    } else {
-        // Only as wide as what it says. Every digit counts alike, so that it keeps still while the minutes pass.
-        let (h, m, _) = super::widgets::local_time();
-        let t: String = super::widgets::hm(h, m, c.clock24).0.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-        let signs = s.audio.has_mic as u8 + s.sys.camera.is_some() as u8;
-        let bell = c.reminders.iter().any(|r| r.due <= crate::remind::now());
-        let right = if s.sys.battery.is_some() { 74.0 } else { 0.0 } + 31.0 * signs as f32 + if bell { 30.0 } else { 0.0 };
-        (24.0 + g.measure(&t, CLOCK) + 20.0 + right + 24.0).max(170.0).round()
+        return 560.0;
     }
+    let plain = s.obs.rec.is_none() && s.obs.live.is_none() && (s.media.is_none() || !c.look.song) && s.sys.call.is_none() && v.timer.is_none();
+    if slit {
+        return if plain { 330.0 } else { 397.0 };
+    }
+    let (l, r) = ends(c);
+    let left = says(l, s, c).map_or(0.0, |w| room(g, &w));
+    // Only as wide as what it says.
+    let signs = (s.audio.has_mic && c.look.mic) as u8 + (s.sys.camera.is_some() && c.look.camera) as u8;
+    let bell = c.reminders.iter().any(|r| r.due <= crate::remind::now());
+    let right = match says(r, s, c) {
+        Some(_) if r == Bit::Battery => 74.0,
+        Some(w) => room(g, &w) + 16.0,
+        None => 0.0,
+    } + 31.0 * signs as f32 + if bell { 30.0 } else { 0.0 };
+    let mid = match c.look.middle {
+        0 if super::season::any(s, c) || v.sending.is_some() => 88.0,
+        1 => says(Bit::Date, s, c).map_or(0.0, |w| room(g, &w)),
+        _ => 0.0,
+    };
+    let need = 24.0 + left + if mid > 0.0 { 24.0 + mid } else { 0.0 } + 20.0 + right + 24.0;
+    if !plain {
+        need.max(397.0)
+    } else if mid > 0.0 && c.look.middle == 0 {
+        // Room for a scene beside the microphone and camera.
+        need.max(372.0)
+    } else {
+        need.max(170.0)
+    }
+    .round()
 }
 
 pub fn idle(cx: &mut Cx, w: f32) {
@@ -41,7 +108,8 @@ pub fn idle(cx: &mut Cx, w: f32) {
     let obs = cx.s.obs.rec.clone().map(|r| ("REC", r)).or(cx.s.obs.live.clone().map(|r| ("LIVE", r)));
     let call = cx.s.sys.call.clone();
     let on_call = call.is_some();
-    let media = cx.s.media.clone();
+    let media = cx.s.media.clone().filter(|_| cx.c.look.song);
+    let (lead, trail) = ends(cx.c);
     let mono = St(21.0, 500, true);
     let (mut clock_only, mut gap) = (false, 0.0);
     // Left side: the call, else the song, else the time.
@@ -58,11 +126,12 @@ pub fn idle(cx: &mut Cx, w: f32) {
         }
     } else {
         clock_only = true;
-        let (h, m, _) = super::widgets::local_time();
-        let (t, _) = super::widgets::hm(h, m, cx.c.clock24);
-        let st = CLOCK;
-        gap = 24.0 + cx.ui.g.measure(&t, st) + 6.0;
-        cx.ui.g.text(&t, r(24.0, 0.0, 140.0, IDLE_H), st, FG, Al::L);
+        gap = 18.0;
+        if let Some((t, st, c)) = says(lead, cx.s, cx.c) {
+            let n = cx.ui.g.measure(&t, st);
+            gap = 24.0 + n + 6.0;
+            cx.ui.g.text(&t, r(24.0, 0.0, n + 8.0, IDLE_H), st, c, Al::L);
+        }
     }
     // Right side.
     if let Some((_, start)) = call {
@@ -91,17 +160,17 @@ pub fn idle(cx: &mut Cx, w: f32) {
     } else if let Some(m) = &media {
         visual(cx, m, w - 61.0, cy);
         right -= 58.0;
-    } else if let Some((p, ac)) = cx.s.sys.battery {
-        let c = if ac { GREEN } else if p <= 20 { RED } else { FG };
-        cx.ui.g.text(&format!("{p}%"), r(w - 130.0, 0.0, 106.0, IDLE_H), St(22.0, 500, false), c, Al::R);
-        right -= 74.0;
+    } else if let Some((t, st, c)) = says(trail, cx.s, cx.c) {
+        let n = cx.ui.g.measure(&t, st);
+        cx.ui.g.text(&t, r(w - 24.0 - n - 8.0, 0.0, n + 8.0, IDLE_H), st, c, Al::R);
+        right -= if trail == Bit::Battery { 74.0 } else { n + 16.0 };
     }
     // White: apps may use it. Green: one does. Red: none can.
     let muted = cx.s.audio.mic_muted;
     let mic = if muted { Access::Blocked } else { cx.s.sys.mic };
     // During a call the green microphone is already on the left.
-    let mic = (cx.s.audio.has_mic && !(on_call && mic == Access::InUse)).then_some(mic);
-    for (state, on, off) in [(mic, icons::MIC, icons::MIC_OFF), (cx.s.sys.camera, icons::VIDEO, icons::VIDEO_OFF)] {
+    let mic = (cx.s.audio.has_mic && cx.c.look.mic && !(on_call && mic == Access::InUse)).then_some(mic);
+    for (state, on, off) in [(mic, icons::MIC, icons::MIC_OFF), (cx.s.sys.camera.filter(|_| cx.c.look.camera), icons::VIDEO, icons::VIDEO_OFF)] {
         let Some(state) = state else { continue };
         let (icon, c) = match state {
             Access::Allowed => (on, FG),
@@ -127,7 +196,12 @@ pub fn idle(cx: &mut Cx, w: f32) {
                 cx.ui.g.text(&format!("{:.0}%", p * 100.0), r(b.cx() - 14.0, 0.0, 70.0, IDLE_H), St(21.0, 500, false), GREEN, Al::L);
             }
             // A scene needs some room.
-            None if b.w > 60.0 => super::season::season(cx, b),
+            None if cx.c.look.middle == 1 => {
+                if let Some((t, st, c)) = says(Bit::Date, cx.s, cx.c) {
+                    cx.ui.g.text(&t, r(b.x, 0.0, b.w, IDLE_H), st, c.a(0.75), Al::C);
+                }
+            }
+            None if b.w > 60.0 && cx.c.look.middle == 0 => super::season::season(cx, b),
             None => {}
         }
     }
@@ -177,5 +251,19 @@ fn visual(cx: &mut Cx, m: &Media, x: f32, cy: f32) {
             g.line(&pts, 3.0, col);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn what_is_switched_off_is_gone_from_both_ends() {
+        let mut c = Config::default();
+        assert!(ends(&c) == (Bit::Time, Bit::Battery));
+        (c.look.clock, c.look.battery) = (false, false);
+        assert!(ends(&c) == (Bit::None, Bit::None));
+        (c.look.left, c.look.right) = (1, 2);
+        assert!(ends(&c) == (Bit::Date, Bit::None), "the date is not the clock");
     }
 }

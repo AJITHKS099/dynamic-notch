@@ -150,6 +150,8 @@ pub struct Shared {
     /// None where no way to set the fans was found.
     pub fans: Option<crate::fans::Fans>,
     pub pack: crate::pack::Pack,
+    /// Files to and from other computers on this network.
+    pub lan: crate::lan::Lan,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -191,7 +193,8 @@ pub enum SysCmd {
 /// Something to look up online.
 pub enum Ask {
     City(String),
-    Lyrics(crate::lyrics::Song),
+    /// The song, and whether Indian languages are written in English letters.
+    Lyrics(crate::lyrics::Song, bool),
 }
 
 #[derive(Clone)]
@@ -212,6 +215,7 @@ pub struct Cmds {
     /// Whether to say so when a Bluetooth device connects.
     /// A fan mode, by its place in the list.
     pub fans: Sender<usize>,
+    pub lan: Sender<crate::lan::Ask>,
 }
 
 /// Which costly readings are on screen right now.
@@ -231,6 +235,10 @@ pub struct Hub {
     pub fullscreen: AtomicBool,
     /// The window behind the notch is a web browser.
     pub browser: AtomicBool,
+    /// Nothing but the bare tab bar is behind the slit there.
+    pub clear: AtomicBool,
+    /// Where to look for that, in pixels: beside and below the closed slit. None while the notch is any larger.
+    pub strip: Mutex<Option<[i32; 4]>>,
     /// The closed notch says when a coding agent is done or needs an answer.
     pub agent_news: AtomicBool,
     /// Messages from chat apps are wanted, but Windows passes none on.
@@ -248,7 +256,7 @@ pub struct Hub {
 
 impl Hub {
     pub fn new() -> Arc<Hub> {
-        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), levels: AtomicBool::new(false), agent_news: AtomicBool::new(false), chat_signs: AtomicBool::new(false), open: AtomicBool::new(false), calm: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), clear: AtomicBool::new(false), strip: Mutex::new(None), levels: AtomicBool::new(false), agent_news: AtomicBool::new(false), chat_signs: AtomicBool::new(false), open: AtomicBool::new(false), calm: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
     }
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())

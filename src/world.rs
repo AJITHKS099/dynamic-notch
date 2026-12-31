@@ -28,11 +28,21 @@ pub enum Scene {
     Leaves,
     Clover,
     Candles,
+    // From here on they belong to no day.
+    Race,
+    Tire,
+    Rocket,
+    Train,
+    Plane,
+    Ball,
+    Fish,
+    Campfire,
+    Heartbeat,
 }
 use Scene::*;
 /// The order is stored in people's settings: add new ones at the end.
-pub const SCENES: [Scene; 18] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles];
-pub const SCENE_NAMES: [&str; 18] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah"];
+pub const SCENES: [Scene; 27] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat];
+pub const SCENE_NAMES: [&str; 27] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat"];
 
 /// Code, name, national days (month and day), colours and customs.
 /// Colours: R red, W white, B blue, G green, Y yellow, O orange, K black, L light blue, M maroon. "/" sets them side by side.

@@ -6,7 +6,7 @@ use crate::anim::smooth;
 use std::f32::consts::{PI, TAU};
 
 /// A turned oval. `pinch` narrows its top, as on an egg.
-fn oval(g: &Gfx, (x, y): (f32, f32), (rx, ry): (f32, f32), turn: f32, pinch: f32, c: Col) {
+pub fn oval(g: &Gfx, (x, y): (f32, f32), (rx, ry): (f32, f32), turn: f32, pinch: f32, c: Col) {
     let (s, k) = turn.sin_cos();
     let p: Vec<_> = (0..20)
         .map(|i| i as f32 / 20.0 * TAU)

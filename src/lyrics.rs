@@ -26,6 +26,8 @@ impl Lyrics {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Found {
+    #[serde(rename = "trackName")]
+    name: Option<String>,
     duration: Option<f64>,
     #[serde(rename = "syncedLyrics")]
     synced: Option<String>,
@@ -94,22 +96,99 @@ pub fn parse(lrc: &str) -> Vec<Line> {
     out
 }
 
-/// Of several versions, the timed one closest in length. A different length would drift.
-fn best(all: Vec<Found>, len: f64) -> Option<String> {
+/// Words that sites for Indian songs put around the title.
+fn bare(t: &str) -> String {
+    const EXTRA: [&str; 22] = ["full", "video", "audio", "song", "songs", "lyrical", "lyrics", "lyric", "official", "hd", "4k", "8k", "title", "track", "teaser", "promo", "remastered", "original", "with", "best", "new", "latest"];
+    let l: Vec<&str> = t.split_whitespace().collect();
+    let extra = |w: &str| EXTRA.contains(&w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str());
+    // Only at the ends, so that "Best Song Ever" keeps its middle; a title made of nothing else stays.
+    let from = l.iter().position(|w| !extra(w)).unwrap_or(0);
+    let to = l.iter().rposition(|w| !extra(w)).map_or(l.len(), |i| i + 1);
+    l[from..to].join(" ").trim_matches(|c: char| ":-|~,\"".contains(c) || c.is_whitespace()).to_string()
+}
+
+/// What to look for, best guess first. An empty artist means the title alone must do.
+fn guesses(s: &Song) -> Vec<(String, String)> {
+    let (title, artist) = tidy(s);
+    let first = |a: &str| a.split([',', '&', '|', ';', '/']).next().unwrap_or("").trim().to_string();
+    let mut l = vec![(title.clone(), artist.clone()), (title, first(&artist))];
+    // Video sites: "Song - Film | Singer | Composer", or "Lyrical: Song | Film".
+    let head = plain_title(s.title.split(['|', '\u{ff5c}']).next().unwrap_or(""));
+    let head = head.strip_prefix("Lyrical:").or(head.strip_prefix("LYRICAL:")).unwrap_or(&head).trim();
+    let head = head.split_once(':').map_or(head, |(a, b)| if bare(a).is_empty() || b.trim().is_empty() { b } else { head });
+    match head.split_once(" - ") {
+        Some((a, b)) => l.extend([(bare(a), String::new()), (bare(b), String::new())]),
+        None => l.extend([(bare(head), first(s.artist.trim_end_matches(" - Topic"))), (bare(head), String::new())]),
+    }
+    let mut out: Vec<(String, String)> = vec![];
+    for g in l {
+        if !g.0.is_empty() && !out.iter().any(|o| o.0.eq_ignore_ascii_case(&g.0) && o.1.eq_ignore_ascii_case(&g.1)) {
+            out.push(g);
+        }
+    }
+    out.truncate(4);
+    out
+}
+/// The same title, but for case and signs?
+fn same(a: &str, b: &str) -> bool {
+    let k = |s: &str| plain_title(s).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    k(a) == k(b)
+}
+
+/// Of several versions, the timed ones close in length, the closest first. A different length would drift.
+fn close(all: Vec<Found>, len: f64, most: f64) -> Vec<String> {
     let off = |f: &Found| if len > 1.0 { f.duration.map_or(99.0, |d| (d - len).abs()) } else { 0.0 };
-    all.into_iter().filter(|f| f.synced.as_ref().is_some_and(|s| !s.trim().is_empty()) && off(f) <= 6.0).min_by(|a, b| off(a).total_cmp(&off(b)))?.synced
+    let mut l: Vec<_> = all.into_iter().filter(|f| f.synced.as_ref().is_some_and(|s| !s.trim().is_empty()) && off(f) <= most).collect();
+    l.sort_by(|a, b| off(a).total_cmp(&off(b)));
+    l.into_iter().filter_map(|f| f.synced).collect()
+}
+
+/// Which version to show, in which letters. Malayalam keeps its own; other Indian languages are written in
+/// English letters if `latin`, best as somebody wrote them down, else letter by letter.
+fn choose(l: Vec<String>, latin: bool) -> Vec<Line> {
+    use crate::latin;
+    let Some(first) = l.first() else { return vec![] };
+    if !l.iter().any(|t| latin::indian(t) || latin::malayalam(t)) {
+        return parse(first);
+    }
+    if let Some(t) = l.iter().find(|t| latin::malayalam(t)) {
+        return parse(t);
+    }
+    if !latin {
+        return parse(l.iter().find(|t| latin::indian(t)).unwrap_or(first));
+    }
+    let plain = |t: &str| parse(t).iter().map(|l| latin::line(&l.1)).collect::<Vec<_>>().join(" ");
+    let native = l.iter().find(|t| latin::indian(t)).map(|t| (t, plain(t)));
+    // A version in English letters may also be a translation, which is not wanted.
+    if let Some(t) = l.iter().find(|t| !latin::indian(t) && native.as_ref().is_some_and(|n| latin::alike(&n.1, &plain(t)) > 0.4)) {
+        return parse(t);
+    }
+    native.map_or_else(|| parse(first), |n| parse(n.0).into_iter().map(|(t, s)| (t, latin::line(&s).into())).collect())
 }
 
 /// `Err` means the site could not be reached; no lyrics is an empty list.
-pub fn find(s: &Song) -> Result<Vec<Line>, ()> {
-    let (title, artist) = tidy(s);
-    if title.is_empty() || artist.is_empty() || s.len > 1200.0 {
+pub fn find(s: &Song, latin: bool) -> Result<Vec<Line>, ()> {
+    if s.len > 1200.0 {
         return Ok(vec![]);
     }
-    let q = format!("track_name={}&artist_name={}", percent(&title), percent(&artist));
-    let b = download("lrclib.net", &format!("/api/search?{q}")).map_err(|_| ())?;
-    let all: Vec<Found> = serde_json::from_slice(&b).map_err(|_| ())?;
-    Ok(best(all, s.len).map(|t| parse(&t)).unwrap_or_default())
+    for (title, artist) in guesses(s) {
+        // A title alone could be anybody's, so its length has to fit well.
+        let alone = artist.is_empty();
+        if alone && s.len < 30.0 {
+            continue;
+        }
+        let q = if alone { format!("track_name={}", percent(&title)) } else { format!("track_name={}&artist_name={}", percent(&title), percent(&artist)) };
+        let b = download("lrclib.net", &format!("/api/search?{q}")).map_err(|_| ())?;
+        let mut all: Vec<Found> = serde_json::from_slice(&b).map_err(|_| ())?;
+        if alone {
+            all.retain(|f| f.name.as_ref().is_some_and(|n| same(n, &title)));
+        }
+        let l = close(all, s.len, if alone { 2.5 } else { 6.0 });
+        if !l.is_empty() {
+            return Ok(choose(l, latin));
+        }
+    }
+    Ok(vec![])
 }
 
 #[cfg(test)]
@@ -150,17 +229,58 @@ mod tests {
 
     #[test]
     fn the_version_of_the_right_length_wins() {
-        let f = |d, s: &str| Found { duration: Some(d), synced: Some(s.into()) };
-        assert_eq!(best(vec![f(230.0, "a"), f(203.0, "b"), f(201.0, "c"), f(200.0, " ")], 200.0).as_deref(), Some("c"));
-        assert_eq!(best(vec![f(230.0, "a")], 200.0), None);
-        assert_eq!(best(vec![f(230.0, "a")], 0.0).as_deref(), Some("a"));
+        let f = |d, s: &str| Found { name: None, duration: Some(d), synced: Some(s.into()) };
+        assert_eq!(close(vec![f(230.0, "a"), f(203.0, "b"), f(201.0, "c"), f(200.0, " ")], 200.0, 6.0), ["c", "b"]);
+        assert!(close(vec![f(230.0, "a")], 200.0, 6.0).is_empty());
+        assert_eq!(close(vec![f(230.0, "a")], 0.0, 6.0), ["a"]);
+    }
+
+    #[test]
+    fn video_titles_give_the_song() {
+        let g = |t: &str, a: &str| guesses(&song(t, a));
+        let has = |l: &[(String, String)], t: &str| l.iter().any(|x| x.0 == t);
+        assert!(has(&g("Kesariya - Brahmastra | Ranbir Kapoor | Alia Bhatt", "Sony Music India"), "Kesariya"));
+        assert!(has(&g("Lyrical: Tum Hi Ho | Aashiqui 2", "T-Series"), "Tum Hi Ho"));
+        assert!(has(&g("Malare Full Video Song | Premam", "Anwar Rasheed Entertainments"), "Malare"));
+        assert_eq!(g("Yellow", "Coldplay"), [("Yellow".to_string(), "Coldplay".to_string()), ("Yellow".into(), String::new())], "nothing asked twice");
+        assert_eq!((bare("Full Video Song").as_str(), bare("Best Song Ever").as_str()), ("Full Video Song", "Ever"));
+        assert!(same("Tum Hi Ho (From \"Aashiqui 2\")", "tum hi ho") && !same("Malare", "Malare Ninne"));
+    }
+
+    #[test]
+    fn the_right_letters_are_shown() {
+        let (hindi, by_hand) = ("[00:01]दम मारो दम\n[00:05]मिट जाए ग़म बोलो सुबह शाम", "[00:01]Dum maro dum\n[00:05]Mit jaye gham bolo subah shaam");
+        let english = "[00:01]Take one more puff\n[00:05]And let the sorrow fade by morning and evening";
+        let one = |l: &[&str], latin| choose(l.iter().map(|s| s.to_string()).collect(), latin).first().map(|l| l.1.to_string()).unwrap_or_default();
+        assert_eq!(one(&[hindi, english, by_hand], true), "Dum maro dum", "as people write it");
+        assert_eq!(one(&[english, hindi], true), "Dam maaro dam", "never a translation");
+        assert_eq!(one(&[by_hand, hindi], false), "दम मारो दम");
+        assert_eq!(one(&["[00:01]Malare", "[00:01]മലരേ"], true), "മലരേ", "Malayalam stays as it is");
+        assert_eq!(one(&["[00:01]Yellow"], true), "Yellow");
+        assert_eq!(one(&["[00:01]사랑"], true), "사랑");
     }
 
     #[test]
     #[ignore = "uses the network"]
     fn live_lyrics() {
-        let l = find(&Song { title: "Yellow".into(), artist: "Coldplay".into(), len: 267.0 }).unwrap();
+        let l = find(&Song { title: "Yellow".into(), artist: "Coldplay".into(), len: 267.0 }, true).unwrap();
         assert!(l.len() > 10 && l.last().unwrap().0 < 267.0);
-        assert!(find(&song("zzqx no such song 81723", "nobody 9912")).unwrap().is_empty());
+        assert!(find(&song("zzqx no such song 81723", "nobody 9912"), true).unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "uses the network"]
+    fn live_songs_from_india() {
+        for (t, a, len) in [
+            ("Dum Maro Dum", "Asha Bhosle", 156.0),
+            ("Kesariya - Brahmastra | Ranbir Kapoor | Alia Bhatt | Pritam", "Sony Music India", 268.0),
+            ("Malare Full Video Song | Premam", "Anwar Rasheed", 316.0),
+            ("Hukum", "Anirudh Ravichander", 207.0),
+            ("Illuminati", "Dabzee", 148.0),
+            ("Munbe Vaa", "Shreya Ghoshal", 358.0),
+        ] {
+            let l = find(&Song { title: t.into(), artist: a.into(), len }, true).unwrap();
+            println!("{t}: {} lines, {:?}", l.len(), l.iter().filter(|l| !l.1.is_empty()).skip(3).take(3).map(|l| &l.1).collect::<Vec<_>>());
+        }
     }
 }

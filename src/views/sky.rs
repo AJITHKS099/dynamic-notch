@@ -68,6 +68,25 @@ fn corners(g: &Gfx, b: R, rad: f32, bg: Col) {
     }
 }
 
+/// Keeps what is drawn inside a card, until `end`. On a see-through notch its corners cannot be painted over.
+fn begin(g: &Gfx, b: R) -> bool {
+    if g.glass {
+        if let Ok(o) = g.island(b, 28.0, 0.0, 28.0) {
+            g.layer(Some(&o), b, 1.0);
+            return true;
+        }
+    }
+    g.clip(b);
+    false
+}
+fn end(g: &Gfx, b: R, bg: Col, masked: bool) {
+    if masked {
+        return g.unlayer();
+    }
+    g.unclip();
+    corners(g, b, 28.0, bg);
+}
+
 /// A card's living picture, drawn by the graphics chip.
 fn scene(cx: &mut Cx, which: Scene, b: R, m: i32, sun: (i32, i32), (kind, force): (f32, f32)) {
     let t = beat(cx, 30.0);
@@ -131,7 +150,7 @@ pub fn tank(cx: &mut Cx, b: R, level: f32, charging: bool, c: Col) {
     cx.card(b);
     let bg = cx.ui.th.bg;
     let g = &cx.ui.g;
-    g.clip(b);
+    let m = begin(g, b);
     liquid(g, b, level, t, c);
     if charging {
         let high = b.h * level;
@@ -143,8 +162,7 @@ pub fn tank(cx: &mut Cx, b: R, level: f32, charging: bool, c: Col) {
             g.circle(x, b.y + b.h - q * high, 1.5 + 2.6 * rnd(i, 2), c.mix(FG, 0.5).a(0.34 * a));
         }
     }
-    g.unclip();
-    corners(g, b, 28.0, bg);
+    end(g, b, bg, m);
 }
 
 /// To-dos drift up and tick themselves off; when everything is done, they celebrate.
@@ -154,7 +172,7 @@ pub fn ticks(cx: &mut Cx, b: R, done: bool) {
     let (card, bg) = (cx.ui.th.card, cx.ui.th.bg);
     let g = &cx.ui.g;
     g.gradient(b, 28.0, (b.x, b.y), (b.x + b.w, b.y + b.h), &[(0.0, card.mix(hex(0x5B7CFF), 0.2)), (1.0, card.mix(hex(0x9B6BFF), 0.07))]);
-    g.clip(b);
+    let m = begin(g, b);
     for i in 0..9 {
         let p = spread(i) + t * (0.045 + 0.03 * rnd(i, 1));
         let (n, q) = (p as i32, p.fract());
@@ -170,8 +188,7 @@ pub fn ticks(cx: &mut Cx, b: R, done: bool) {
             g.line(&[at(-0.42, 0.02), at(-0.42 + 0.3 * k, 0.02 + 0.32 * k), at(-0.12 + 0.55 * k, 0.34 - 0.66 * k)], 1.6, c.a(a * k));
         }
     }
-    g.unclip();
-    corners(g, b, 28.0, bg);
+    end(g, b, bg, m);
 }
 
 /// A dial behind the timer. While it runs the card empties with the time left.
@@ -181,7 +198,7 @@ pub fn dial(cx: &mut Cx, b: R, left: Option<(f32, f32)>, rang: bool) {
     cx.card(b);
     let bg = cx.ui.th.bg;
     let g = &cx.ui.g;
-    g.clip(b);
+    let m = begin(g, b);
     let (x, y, rad) = (b.x + b.w - 52.0, b.y + 50.0, 104.0);
     if rang {
         let a = 0.5 + 0.5 * (t * 3.0).sin();
@@ -205,8 +222,7 @@ pub fn dial(cx: &mut Cx, b: R, left: Option<(f32, f32)>, rang: bool) {
     let a = secs / 60.0 * TAU;
     g.line(&[(x - a.sin() * 12.0, y + a.cos() * 12.0), (x + a.sin() * (rad - 16.0), y - a.cos() * (rad - 16.0))], 2.2, c.a(lit * 1.5));
     g.circle(x, y, 4.0, c.a(lit * 1.8));
-    g.unclip();
-    corners(g, b, 28.0, bg);
+    end(g, b, bg, m);
 }
 
 #[cfg(test)]

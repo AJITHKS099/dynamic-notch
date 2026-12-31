@@ -25,6 +25,27 @@ fn next(cx: &mut Cx, m: &Media, at: Option<f32>) {
     }
 }
 
+/// How far a line that is `over` too long has moved to the left: it waits a moment, and shows its last words
+/// before the next line comes.
+fn slip(t: f32, len: f32, over: f32) -> f32 {
+    let (lead, tail) = ((len * 0.2).min(0.9), (len * 0.18).min(0.8));
+    let p = ((t - lead) / (len - lead - tail).max(0.1)).clamp(0.0, 1.0);
+    // Even in the middle, so that it can be read, and soft at both ends.
+    over * (p * 0.6 + crate::anim::smooth(0.0, 1.0, p) * 0.4)
+}
+/// The same for the line being sung now, gliding over small corrections of the player's clock.
+fn slide(cx: &mut Cx, m: &Media, id: f32, from: f32, until: Option<f32>, over: f32, area: R) -> f32 {
+    let len = until.map_or(6.0, |u| u - from).max(0.4);
+    let to = slip(now(m) - from, len, over);
+    let was = cx.v.slid;
+    let off = if was.0 != id || (to - was.1).abs() > 60.0 { to } else { crate::anim::ease(was.1, to, 14.0, cx.ui.dt) };
+    cx.v.slid = (id, off);
+    if m.playing && off < over {
+        cx.ui.live(area);
+    }
+    off
+}
+
 pub fn draw(cx: &mut Cx, m: &Media) {
     let Some(l) = words(cx.s) else { return };
     let at = l.at(now(m)).map_or(-1.0, |i| i as f32);
@@ -52,7 +73,14 @@ pub fn draw(cx: &mut Cx, m: &Media) {
         let b = r(area.x, y, area.w, STEP);
         let h = cx.ui.hit(("lyric", i % 16), if area.has(cx.ui.inp.x, cx.ui.inp.y) { b } else { r(0.0, 0.0, 0.0, 0.0) });
         let col = FG.a((0.34 + 0.66 * lit).max(0.34 + 0.4 * h.t) * edge);
-        cx.ui.g.text(if s.is_empty() { "♪" } else { &s }, b, St(25.0, 600, false), col, Al::L);
+        let (st, s) = (St(25.0, 600, false), if s.is_empty() { "♪" } else { &*s });
+        let over = if i as f32 == at && cx.c.slide_words { cx.ui.g.measure(s, st) - b.w } else { 0.0 };
+        if over > 0.0 {
+            let off = slide(cx, m, at, t, after, over, area);
+            cx.ui.g.text_slid(s, b, st, col, off);
+        } else {
+            cx.ui.g.text(s, b, st, col, Al::L);
+        }
         if h.clicked && m.len > 0.5 {
             let _ = cx.cmd.media.send(MediaCmd::Seek(t as f64));
             if let Some(x) = &mut cx.s.media {
@@ -67,7 +95,7 @@ pub fn draw(cx: &mut Cx, m: &Media) {
 
 /// True when the closed notch makes room for the words.
 pub fn on_notch(s: &Shared, c: &Config, v: &View) -> bool {
-    c.lyrics == 2 && s.sys.call.is_none() && v.timer.is_none() && s.media.as_ref().is_some_and(|m| m.playing) && words(s).is_some()
+    c.lyrics == 2 && c.look.song && s.sys.call.is_none() && v.timer.is_none() && s.media.as_ref().is_some_and(|m| m.playing) && words(s).is_some()
 }
 
 /// The current line between the cover and the visualizer.
@@ -88,7 +116,28 @@ pub fn line(cx: &mut Cx, m: &Media, b: R) {
     }
     // Before the first words and in long pauses, the title.
     let (s, col) = if s.is_empty() { (m.title.as_str(), DIM) } else { (&*s, FG) };
-    cx.ui.g.text_fade(s, r(b.x, b.y + (1.0 - t) * 8.0, b.w, b.h), St(20.0, 500, false), col.a(t));
+    let (st, place) = (St(20.0, 500, false), r(b.x, b.y + (1.0 - t) * 8.0, b.w, b.h));
+    let over = if col == FG && cx.c.slide_words { cx.ui.g.measure(s, st) - b.w } else { 0.0 };
+    if over > 0.0 {
+        let from = at.and_then(|i| words(cx.s).map(|l| l.lines[i].0)).unwrap_or(0.0);
+        let off = slide(cx, m, id, from, after, over, b);
+        cx.ui.g.text_slid(s, place, st, col.a(t), off);
+    } else {
+        cx.ui.g.text_fade(s, place, st, col.a(t));
+    }
     cx.ui.g.glide = cx.v.gliding;
     next(cx, m, after);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_long_line_shows_its_end_in_time() {
+        for len in [0.5, 2.0, 5.0, 20.0] {
+            assert_eq!(slip(0.0, len, 100.0), 0.0, "starts at its beginning");
+            assert_eq!(slip(len - (len * 0.1).min(0.7), len, 100.0), 100.0, "{len}: its end is seen before the next line");
+            assert!((1..100).all(|i| slip(len * i as f32 / 100.0, len, 100.0) >= slip(len * (i - 1) as f32 / 100.0, len, 100.0)));
+        }
+    }
 }

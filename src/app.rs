@@ -6,7 +6,7 @@ use crate::gfx::*;
 use crate::state::*;
 use crate::store::Config;
 use crate::ui::*;
-use crate::views::{self, Action, Cx, Tab, View, IDLE_H, OVERLAY, SLIT_H, W};
+use crate::views::{self, Action, Cx, Tab, View, IDLE_H, OVERLAY, W};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
@@ -14,10 +14,6 @@ use std::sync::Arc;
 pub const WIN_W: f32 = 900.0;
 pub const WIN_H: f32 = 640.0;
 
-/// 0 for the slit, 1 at the closed notch's height and above.
-fn full(h: f32) -> f32 {
-    ((h - SLIT_H) / (IDLE_H - SLIT_H)).clamp(0.0, 1.0)
-}
 /// Between notch (0) and island (1): the curves at the screen edge go first, and only then does it come off the edge.
 fn loose(float: f32) -> f32 {
     ((float - 0.35) / 0.65).clamp(0.0, 1.0)
@@ -40,6 +36,8 @@ pub struct App {
     pub slit: bool,
     /// That window is a web browser, whose tabs lie right under the slit.
     pub browser: bool,
+    /// Nothing is behind the slit there.
+    pub clear: bool,
     /// 0 is a notch hanging from the edge, 1 a floating island.
     float: f32,
     /// Visibility of the closed notch's contents.
@@ -66,20 +64,48 @@ pub struct App {
 
 impl App {
     pub fn new(g: Gfx, hub: Arc<Hub>, cmd: Cmds, cfg: Config) -> App {
-        let ui = Ui::new(g, views::themes(cfg.surface));
+        let ui = Ui::new(g, views::theme(&cfg));
         let float = (cfg.shape == 0) as i32 as f32;
-        App { ui, hub, cmd, cfg, view: View::new(), open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, float, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, knob: None, knob_end: 0.0, knob_a: 0.0, knob_v: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
+        let mut view = View::new();
+        if cfg.keep_place {
+            let p = &cfg.place;
+            view.tab = views::TABS.iter().map(|t| t.0).find(|t| format!("{t:?}") == p.tab).unwrap_or(view.tab);
+            (view.page, view.clip_tab) = (p.page, p.clips);
+        }
+        App { ui, hub, cmd, cfg, view, open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, clear: false, float, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, knob: None, knob_end: 0.0, knob_a: 0.0, knob_v: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
+    }
+
+    /// Height of the closed notch.
+    fn rest_h(&self) -> f32 {
+        IDLE_H * self.cfg.look.tall
+    }
+    /// 0 for the slit, 1 at the closed notch's height and above.
+    fn full(&self, h: f32) -> f32 {
+        let slit = self.cfg.look.slit;
+        ((h - slit) / (self.rest_h() - slit)).clamp(0.0, 1.0)
     }
 
     /// Where a shape of this height sits: a floating island tucks closer to the edge as a slit.
     fn box_of(&self, w: f32, h: f32) -> R {
-        let y = (6.0 + 6.0 * full(h)) * loose(self.float);
+        let y = (6.0 + 6.0 * self.full(h)) * loose(self.float);
         r(WIN_W / 2.0 - w / 2.0, y, w, h)
     }
 
-    /// Over a web browser it is always an island, which leaves the tabs in sight around it.
+    /// Over a web browser it is an island, which leaves the tabs in sight around it. With no tab there it can stay a notch.
     fn island(&self) -> bool {
-        self.cfg.shape == 0 || self.browser
+        self.cfg.shape == 0 || (self.browser && !(self.cfg.yield_tabs && self.clear))
+    }
+    /// Where to look for tabs, while the closed slit rests over a browser: below it, and on to the right. Tabs fill
+    /// the bar from the left, so with one behind the slit there is always something there: its cross, the next tab
+    /// or the plus sign.
+    pub fn strip(&self) -> Option<R> {
+        let rests = self.slit && !self.open && self.h.x == self.h.target && self.w.x == self.w.target && self.idle == 0.0 && self.note.is_none() && self.knob.is_none();
+        if !self.cfg.yield_tabs || !self.browser || !rests || self.cfg.shape == 0 {
+            return None;
+        }
+        let b = self.box_of(self.w.x, self.h.x);
+        let top = 6.0 + self.cfg.look.slit + 3.0;
+        Some(r(b.x - 4.0, top, b.w + 360.0, (42.0 - top).max(14.0)))
     }
 
     /// Where it starts to feel the mouse. Over a browser the strip above it belongs to the tabs,
@@ -91,6 +117,9 @@ impl App {
     /// Opens for someone who came to look around: never on a tab they have hidden.
     pub fn visit(&mut self) {
         if !self.open {
+            if !self.cfg.keep_place {
+                (self.view.tab, self.view.page) = (views::first(&self.cfg), 0);
+            }
             self.view.tab = views::landing(&self.cfg, self.view.tab);
         }
         self.set_open(true);
@@ -106,7 +135,7 @@ impl App {
 
     /// Only an empty slit is on screen: no clock, countdown or progress that could move on.
     pub fn bare(&self) -> bool {
-        self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.note.is_none() && self.knob.is_none()
+        self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.view.sending.is_none() && self.note.is_none() && self.knob.is_none()
     }
     /// The closed notch is saying something.
     pub fn noting(&self) -> bool {
@@ -171,13 +200,14 @@ impl App {
         if self.open == on {
             return;
         }
-        if on && !self.open {
+        if on && !self.cfg.keep_place {
             self.view.near = None;
         }
         self.open = on;
         self.hub.open.store(on, std::sync::atomic::Ordering::Relaxed);
         if !on {
             self.view.settings = false;
+            self.view.also = None;
             self.view.share_failed = false;
             self.view.city_edit = false;
             self.view.adding = false;
@@ -202,11 +232,12 @@ impl App {
             (*w, views::notice::HEIGHT)
         } else {
             let w = views::idle_width(&mut self.ui.g, &self.hub.lock(), &self.cfg, &self.view, self.slit);
-            if self.slit { (w * 0.5, SLIT_H) } else { (w, IDLE_H) }
+            let l = &self.cfg.look;
+            if self.slit { (w * 0.5 * l.slit_long, l.slit) } else { ((w + l.long) * l.tall, IDLE_H * l.tall) }
         };
         self.w.target = tw;
         self.h.target = th;
-        let dt = self.ui.dt;
+        let dt = self.ui.dt * self.cfg.look.speed;
         let mut m = self.w.step(dt) | self.h.step(dt);
         let loose = self.island() as i32 as f32;
         m |= self.float != loose;
@@ -254,7 +285,7 @@ impl App {
         self.view.asked = Some((song.title.clone(), song.artist.clone()));
         self.view.lyric = -1.0;
         s.lyrics = None;
-        let _ = self.cmd.ask.send(Ask::Lyrics(song));
+        let _ = self.cmd.ask.send(Ask::Lyrics(song, self.cfg.latin_words));
     }
 
     /// Works out the day's festival once per day and country.
@@ -286,9 +317,20 @@ impl App {
         let _ = self.cmd.audio.send(AudioCmd::TestSpeakers);
         if !hidden {
             self.view.reminded = Some(std::time::Instant::now());
-            (self.view.tab, self.view.page) = (Tab::Widgets, 2);
+            views::board::show(&self.cfg, &mut self.view, views::board::Panel::Reminders);
             self.set_open(true);
         }
+    }
+
+    /// Opens for a question from another computer that wants to send files.
+    pub fn offered(&mut self, hidden: bool) {
+        let Some(n) = self.hub.lock().lan.offer.as_ref().map(|o| o.n) else { return };
+        if hidden || n <= self.view.offer || self.ui.focus.is_some() {
+            return;
+        }
+        (self.view.offer, self.view.offered) = (n, Some(std::time::Instant::now()));
+        (self.view.tab, self.view.lan, self.view.settings) = (Tab::Shelf, true, false);
+        self.set_open(true);
     }
 
     /// Draws only the festive scene, over an otherwise unchanged frame.
@@ -296,10 +338,13 @@ impl App {
         let Some((gap, _)) = self.view.gap else { return };
         let b = self.box_of(self.w.x, self.h.x);
         let (hub, mut act) = (self.hub.clone(), vec![]);
+        let tall = self.cfg.look.tall;
         let mut shared = hub.lock();
         let mut cx = Cx { ui: &mut self.ui, s: &mut shared, c: &mut self.cfg, v: &mut self.view, cmd: &self.cmd, act: &mut act };
         cx.ui.enter(b.x, b.y);
+        cx.ui.g.turn(0.0, tall, 0.0, 0.0);
         views::season(&mut cx, gap);
+        cx.ui.g.pop();
         cx.ui.leave(b.x, b.y);
     }
 
@@ -340,15 +385,16 @@ impl App {
         self.ui.calm = 0.0;
         self.view.gap = None;
         self.ui.live = None;
-        self.view.sending = self.view.share.as_ref().and_then(|s| s.progress());
+        self.view.sending = self.view.share.as_ref().and_then(|s| s.progress()).or(self.hub.lock().lan.progress());
         self.ui.hand = false;
-        self.ui.th = views::themes(self.cfg.surface);
+        self.ui.th = views::theme(&self.cfg);
+        self.ui.g.glass = self.cfg.look.glass > 0.0;
         self.ui.g.light = self.cfg.surface == views::WHITE;
         if let Some((end, _)) = self.view.timer {
             if self.ui.now >= end {
                 self.view.timer = None;
                 self.view.timer_rang = Some(self.ui.now);
-                (self.view.tab, self.view.page) = (Tab::Widgets, 1);
+                views::board::show(&self.cfg, &mut self.view, views::board::Panel::Timer);
                 let _ = self.cmd.audio.send(AudioCmd::TestSpeakers);
                 self.set_open(true);
             }
@@ -373,10 +419,11 @@ impl App {
         let target = self.box_of(self.w.target, self.h.target);
         // How open the shape is, 0 to 1.
         // Height counts too, because a closed notch with lyrics on it is wide.
-        let p = ((self.w.x - 397.0) / (W - 397.0)).min((self.h.x - IDLE_H) / (Tab::Music.height() - IDLE_H)).clamp(0.0, 1.0);
-        let (f, free) = (full(b.h), loose(self.float));
+        let ih = self.rest_h();
+        let p = ((self.w.x - 397.0) / (W - 397.0)).min((self.h.x - ih) / (Tab::Music.height() - ih)).clamp(0.0, 1.0);
+        let (f, free) = (self.full(b.h), loose(self.float));
         let hung = 7.0 + 19.0 * f + 36.0 * p;
-        let rad = hung + (IDLE_H / 2.0 + 21.0 * p - hung) * free;
+        let rad = (hung + (ih / 2.0 + 21.0 * p - hung) * free) * self.cfg.look.round;
         // Where it meets the screen's edge it curves outward, and once off the edge it is round there as well.
         let flare = (3.0 + 7.0 * f + 6.0 * p) * (1.0 - self.float / 0.35).max(0.0);
         let th = self.ui.th;
@@ -391,7 +438,7 @@ impl App {
                 g
             }
         };
-        self.ui.g.fill_geo(&geo, th.bg);
+        self.ui.g.fill_geo(&geo, th.bg.a(1.0 - self.cfg.look.glass));
 
         let hub = self.hub.clone();
         let mut shared = hub.lock();
@@ -452,9 +499,12 @@ impl App {
                 cx.ui.g.layer(Some(&geo), b, idle_a);
             }
             // Contents stay centred while the notch grows out of a slit.
-            let y = b.y + ((b.h - IDLE_H) / 2.0).min(0.0);
+            let y = b.y + ((b.h - ih) / 2.0).min(0.0);
+            let tall = cx.c.look.tall;
             cx.ui.enter(b.x, y);
-            views::idle(&mut cx, b.w);
+            cx.ui.g.turn(0.0, tall, 0.0, 0.0);
+            views::idle(&mut cx, b.w / tall);
+            cx.ui.g.pop();
             cx.ui.leave(b.x, y);
             if mask {
                 cx.ui.g.unlayer();
@@ -552,6 +602,12 @@ impl App {
         if self.view.tab != Tab::Controls {
             self.view.near = None;
         }
+        if self.open && self.cfg.keep_place {
+            let p = crate::store::Place { tab: format!("{:?}", self.view.tab), page: self.view.page, clips: self.view.clip_tab };
+            if p != self.cfg.place {
+                self.cfg.place = p;
+            }
+        }
         let near = self.view.near.filter(|_| self.open);
         if near != self.view.near_on {
             self.view.near_on = near;
@@ -562,8 +618,8 @@ impl App {
         let turned = [
             (&w.mic_level, self.open && self.view.tab == Tab::Calls),
             (&w.agents, self.open),
-            (&w.stats, self.open && self.view.tab == Tab::Widgets && self.view.page == 1),
-            (&w.spectrum, !self.open && !self.slit && playing && self.cfg.visualizer < 3),
+            (&w.stats, self.open && self.view.tab == Tab::Widgets && views::board::page(&self.cfg, &self.view).contains(&views::board::Panel::Stats)),
+            (&w.spectrum, !self.open && !self.slit && playing && self.cfg.visualizer < 3 && self.cfg.look.song),
         ]
         .into_iter()
         .fold(false, |t, (a, on)| (a.swap(on, Relaxed) != on) | t);

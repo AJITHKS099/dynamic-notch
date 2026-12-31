@@ -135,10 +135,43 @@ fn program(h: HWND) -> String {
     }
 }
 
+/// The pixels in this part of the screen, as blue, green, red and nothing. They are looked at and forgotten.
+fn peek([x, y, w, h]: [i32; 4]) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
+        SelectObject(mem, old);
+        let ok = ok && GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS) == h;
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        ok.then_some(px)
+    }
+}
+/// Is there anything but one plain colour, such as letters or the edge of a tab? A slow change of colour is plain too.
+fn busy(px: &[u8], w: usize) -> bool {
+    let row = |r: &[u8]| -> usize {
+        let at = |i: usize| [r[i * 4] as i32, r[i * 4 + 1] as i32, r[i * 4 + 2] as i32];
+        (3..w).filter(|i| at(*i).iter().zip(at(i - 3)).any(|(a, b)| (a - b).abs() > 9)).count()
+    };
+    let across: usize = px.chunks_exact(w * 4).map(row).sum();
+    // The lower edge of a tab runs along the strip.
+    let down = px.chunks_exact(w * 4).zip(px.chunks_exact(w * 4).skip(2)).map(|(a, b)| (0..w).filter(|i| (0..3).any(|k| (a[i * 4 + k] as i32 - b[i * 4 + k] as i32).abs() > 9)).count()).max().unwrap_or(0);
+    across > 5 || down > w / 8
+}
+
 pub fn windows(hub: Arc<Hub>) {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut last = None;
     let mut slow = Instant::now() - Duration::from_secs(9);
+    // When the tab bar was last looked at, and how often in a row it was bare.
+    let (mut looked, mut bare) = (Instant::now(), 0);
     loop {
         let mut wake = false;
         if let Ok(h) = behind() {
@@ -147,6 +180,7 @@ pub fn windows(hub: Arc<Hub>) {
                 last = h;
                 let b = h.is_some_and(|h| browser(&program(h)));
                 wake |= hub.browser.swap(b, Relaxed) != b;
+                (looked, bare) = (Instant::now() - Duration::from_secs(9), 0);
             }
             let m = h.is_some_and(maximized);
             wake |= hub.maximized.swap(m, Relaxed) != m;
@@ -155,6 +189,19 @@ pub fn windows(hub: Arc<Hub>) {
             slow = Instant::now();
             let f = fullscreen(hub.fullscreen.load(Relaxed));
             wake |= hub.fullscreen.swap(f, Relaxed) != f;
+        }
+        let strip = *hub.strip.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = strip.filter(|_| !hub.fullscreen.load(Relaxed) && looked.elapsed() > Duration::from_millis(450)) {
+            looked = Instant::now();
+            // Something there counts at once. An empty place has to stay empty for a moment.
+            bare = match peek(s) {
+                Some(px) if !busy(&px, s[2] as usize) => (bare + 1).min(2),
+                _ => 0,
+            };
+            let clear = bare == 2;
+            if bare != 1 {
+                wake |= hub.clear.swap(clear, Relaxed) != clear;
+            }
         }
         if wake {
             hub.wake();
@@ -241,6 +288,27 @@ mod tests {
         assert!(tall(r(951, 0, 1934, 1210), hidden), "Claude on the right half, restored rather than snapped");
         assert!(tall(r(0, 0, 960, 1149), shown));
         assert!(!tall(r(951, 0, 1934, 1000), hidden) && !tall(r(300, 40, 1500, 1210), hidden), "ordinary windows");
+    }
+    #[test]
+    fn letters_and_tabs_are_told_from_a_bare_bar() {
+        let (w, h) = (200usize, 14usize);
+        let paint = |f: &dyn Fn(usize, usize) -> u8| -> Vec<u8> { (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x, y); 4])).map(|(x, y)| f(x, y)).collect() };
+        assert!(!busy(&paint(&|_, _| 32), w));
+        assert!(!busy(&paint(&|x, _| 30 + (x / 10) as u8), w), "a soft change of colour");
+        assert!(busy(&paint(&|x, y| if (90..94).contains(&x) && (4..9).contains(&y) { 200 } else { 32 }), w), "a letter");
+        assert!(busy(&paint(&|x, _| if x > 120 { 60 } else { 32 }), w), "the side of a tab");
+        assert!(busy(&paint(&|_, y| if y > 7 { 60 } else { 32 }), w), "the bottom of a tab");
+    }
+    /// Prints how long a look takes and what it makes of the middle of the screen's top.
+    #[test]
+    #[ignore]
+    fn live_peek() {
+        let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        for x in [100, 890, 1400, 100, 890, 1400] {
+            let at = Instant::now();
+            let px = peek([x, 14, 408, 18]).unwrap();
+            println!("{x}: {:?}, busy {}", at.elapsed(), busy(&px, 408));
+        }
     }
     #[test]
     fn knows_web_browsers() {

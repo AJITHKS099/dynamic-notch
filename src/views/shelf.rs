@@ -118,6 +118,9 @@ pub fn draw(cx: &mut Cx) {
     if cx.v.phone && cx.v.share.is_some() {
         return phone(cx);
     }
+    if cx.v.lan {
+        return super::computers::draw(cx);
+    }
     // Moved or deleted files quietly leave the shelf. Checked every few seconds, not every frame.
     let tick = (cx.ui.now / 3.0) as i32 as f32;
     let seen = cx.ui.scroll.entry("shelfcheck").or_insert((-1.0, 0.0));
@@ -136,21 +139,23 @@ pub fn draw(cx: &mut Cx) {
     };
     cx.ui.g.text(&count, r(104.0, 53.0, 112.0, 34.0), T21, col, Al::L);
     let (bg, fg) = if n > 0 { (FG, DARK) } else { (hex(0x3A3A3A), DIM) };
-    if n > 0 && cx.ui.button(("browse", 0), r(218.0, 46.0, 126.0, 45.0), icons::FOLDER, "Browse", hex(0x2C2C2C), FG) {
-        cx.act.push(Action::Pick(Pick::Shelf));
-    }
-    if cx.ui.button(("send", 0), r(352.0, 46.0, 108.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
+    if cx.ui.button(("send", 0), r(218.0, 46.0, 108.0, 45.0), icons::PHONE, "Send", bg, fg) && n > 0 {
         cx.act.push(Action::Share(files.iter().filter(|f| f.is_file()).cloned().collect()));
     }
-    if cx.ui.button(("receive", 0), r(468.0, 46.0, 132.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
+    if cx.ui.button(("receive", 0), r(334.0, 46.0, 132.0, 45.0), icons::DOWNLOAD, "Receive", hex(0x2C2C2C), FG) {
         cx.act.push(Action::Share(vec![]));
     }
-    for (i, icon) in [icons::ARCHIVE, icons::UPLOAD, icons::TRASH].into_iter().enumerate() {
-        if cx.ui.icon_button(("shelfbtn", i), 626.0 + 40.0 * i as f32, 68.0, icon, 25.0) {
+    if cx.ui.button(("computers", 0), r(474.0, 46.0, 102.0, 45.0), icons::LAPTOP, "PCs", hex(0x2C2C2C), FG) {
+        cx.v.lan = true;
+    }
+    for (i, icon) in [icons::ARCHIVE, icons::UPLOAD, icons::TRASH, icons::FOLDER].into_iter().enumerate() {
+        // The folder comes first: it picks more files.
+        if cx.ui.icon_button(("shelfbtn", i), 602.0 + 36.0 * ((i + 1) % 4) as f32, 68.0, icon, 25.0) {
             match i {
                 0 if n > 0 => cx.act.push(Action::Zip(files.clone())),
                 1 if n > 0 => cx.act.push(Action::Pick(Pick::SaveTo)),
                 2 => cx.c.shelf.clear(),
+                3 => cx.act.push(Action::Pick(Pick::Shelf)),
                 _ => {}
             }
         }
@@ -207,6 +212,31 @@ pub fn draw(cx: &mut Cx) {
     }
 }
 
+/// Two files on their way, each with its progress.
+pub fn rows(cx: &mut Cx, moves: &[crate::net::Move], top: f32) {
+    // What is moving now, else what moved last.
+    let mut show: Vec<_> = moves.iter().rev().filter(|m| m.ok.is_none()).chain(moves.iter().rev().filter(|m| m.ok.is_some())).take(2).collect();
+    show.sort_by_key(|m| m.ok.is_some());
+    for (i, m) in show.into_iter().enumerate() {
+        let y = top + i as f32 * 47.0;
+        let p = m.done as f32 / m.total.max(1) as f32;
+        let (say, col) = match m.ok {
+            None => (format!("{:.0}%", p * 100.0), FG),
+            Some(true) if m.incoming => ("Received".into(), GREEN),
+            Some(true) => ("Sent".into(), GREEN),
+            Some(false) => ("Stopped".into(), RED),
+        };
+        cx.ui.g.icon(if m.incoming { icons::DOWNLOAD } else { icons::UPLOAD }, 286.0, y + 14.0, 20.0, DIM);
+        cx.ui.g.text_fade(&m.name, r(306.0, y, 306.0, 28.0), T20, FG);
+        cx.ui.g.text(&say, r(610.0, y, 100.0, 28.0), T20, col, Al::R);
+        cx.ui.g.rect(r(276.0, y + 32.0, 434.0, 4.0), 2.0, FG.a(0.13));
+        let w = 434.0 * if m.ok == Some(true) { 1.0 } else { p };
+        if w > 0.0 {
+            cx.ui.g.rect(r(276.0, y + 32.0, w.max(4.0), 4.0), 2.0, if m.ok == Some(false) { RED } else { GREEN });
+        }
+    }
+}
+
 fn phone(cx: &mut Cx) {
     let s = cx.v.share.as_ref().unwrap();
     let b = r(46.0, 62.0, 196.0, 196.0);
@@ -234,27 +264,7 @@ fn phone(cx: &mut Cx) {
         let t = if seen { "Choose files on the phone's page. They land in Downloads and on your shelf." } else { "Use the same Wi-Fi on both devices. Files can go both ways, and the notch closes itself once your phone connects." };
         cx.ui.g.para(t, r(276.0, 108.0, 430.0, 90.0), T19, DIM);
     }
-    // What is moving now, else what moved last.
-    let mut show: Vec<_> = moves.iter().rev().filter(|m| m.ok.is_none()).chain(moves.iter().rev().filter(|m| m.ok.is_some())).take(2).collect();
-    show.sort_by_key(|m| m.ok.is_some());
-    for (i, m) in show.into_iter().enumerate() {
-        let y = 108.0 + i as f32 * 47.0;
-        let p = m.done as f32 / m.total.max(1) as f32;
-        let (say, col) = match m.ok {
-            None => (format!("{:.0}%", p * 100.0), FG),
-            Some(true) if m.incoming => ("Received".into(), GREEN),
-            Some(true) => ("Sent".into(), GREEN),
-            Some(false) => ("Stopped".into(), RED),
-        };
-        cx.ui.g.icon(if m.incoming { icons::DOWNLOAD } else { icons::UPLOAD }, 286.0, y + 14.0, 20.0, DIM);
-        cx.ui.g.text_fade(&m.name, r(306.0, y, 306.0, 28.0), T20, FG);
-        cx.ui.g.text(&say, r(610.0, y, 100.0, 28.0), T20, col, Al::R);
-        cx.ui.g.rect(r(276.0, y + 32.0, 434.0, 4.0), 2.0, FG.a(0.13));
-        let w = 434.0 * if m.ok == Some(true) { 1.0 } else { p };
-        if w > 0.0 {
-            cx.ui.g.rect(r(276.0, y + 32.0, w.max(4.0), 4.0), 2.0, if m.ok == Some(false) { RED } else { GREEN });
-        }
-    }
+    rows(cx, &moves, 108.0);
     if cx.ui.button(("sharedone", 0), r(276.0, 214.0, 116.0, 46.0), icons::CHECK, "Done", FG, DARK) {
         cx.v.share = None;
         cx.v.phone = false;

@@ -26,6 +26,14 @@ use windows_numerics::{Matrix3x2, Vector2};
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Col(pub f32, pub f32, pub f32, pub f32);
 
+/// A colour by its hue, how strong and how bright, all 0 to 1.
+pub fn hsv(h: f32, s: f32, v: f32) -> Col {
+    let f = |n: f32| {
+        let k = (n + h * 6.0).rem_euclid(6.0);
+        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    Col(f(5.0), f(3.0), f(1.0), 1.0)
+}
 pub const fn hex(v: u32) -> Col {
     Col(((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0, 1.0)
 }
@@ -310,6 +318,8 @@ pub struct Gfx {
     pub period: f32,
     /// White mode: every colour is drawn as its light counterpart. Pictures stay as they are.
     pub light: bool,
+    /// The notch lets what is behind it shine through.
+    pub glass: bool,
     /// Set while the shape moves: text then glides instead of snapping to whole pixels.
     pub glide: bool,
     /// How many refreshes of the screen each frame stays, while things move.
@@ -394,7 +404,7 @@ impl Gfx {
             let f0: &ID2D1Factory = &factory;
             let round = f0.CreateStrokeStyle(&base, None)?;
             let dash = f0.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_CUSTOM, ..base }, Some(&[3.5, 4.0]))?;
-            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), light: false, glide: false, layouts: HashMap::new() })
+            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), light: false, glass: false, glide: false, layouts: HashMap::new() })
         }
     }
 
@@ -957,6 +967,24 @@ impl Gfx {
             self.put_text(&l, b.x, b.y, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
+    /// A line longer than `b`, moved `off` to the left. It melts away at whichever edge cuts it.
+    pub fn text_slid(&mut self, s: &str, b: R, st: St, c: Col, off: f32) {
+        if self.away(b) {
+            return;
+        }
+        let w = self.measure(s, st);
+        let Some(l) = self.layout(s, st, w + 4.0, b.h, Fit::Plain) else { return };
+        let soft = |left: f32| (left / 40.0).clamp(0.0, 1.0);
+        let (a, z) = (1.0 - soft(off), 1.0 - soft(w - b.w - off));
+        let e = 34.0 / b.w;
+        if let Ok(br) = self.gradient_brush((b.x, 0.0), (b.x + b.w, 0.0), &[(0.0, c.a(c.3 * a)), (e, c), (1.0 - e, c), (1.0, c.a(c.3 * z))]) {
+            self.clip(b);
+            let was = std::mem::replace(&mut self.glide, true);
+            self.put_text(&l, b.x - off, b.y, &br, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            self.glide = was;
+            self.unclip();
+        }
+    }
     /// Wrapped text from the top of `b`, cut off with an ellipsis.
     pub fn para(&mut self, s: &str, b: R, st: St, c: Col) {
         if self.away(b) {
@@ -1044,6 +1072,13 @@ impl Gfx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hues() {
+        let near = |a: Col, b: Col| [(a.0, b.0), (a.1, b.1), (a.2, b.2)].iter().all(|(a, b)| (a - b).abs() < 0.01);
+        assert!(near(hsv(0.0, 1.0, 1.0), hex(0xFF0000)) && near(hsv(1.0 / 3.0, 1.0, 1.0), hex(0x00FF00)));
+        assert!(near(hsv(2.0 / 3.0, 1.0, 1.0), hex(0x0000FF)) && near(hsv(0.3, 0.0, 0.5), Col(0.5, 0.5, 0.5, 1.0)));
+    }
 
     fn time(g: &mut Gfx, which: Scene, kind: f32, t: f32) -> f32 {
         let at = std::time::Instant::now();

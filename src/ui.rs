@@ -33,6 +33,8 @@ pub struct Theme {
     pub card: Col,
     pub edge: Col,
     pub accent: Col,
+    /// What is switched on or chosen.
+    pub mark: Col,
 }
 
 pub const FG: Col = hex(0xF2F0EC);
@@ -138,7 +140,7 @@ impl Ui {
     pub fn pill(&mut self, id: Id, b: R, s: &str, on: bool, st: St) -> bool {
         let h = self.hit(id, b);
         let sel = self.fade((id.0, id.1 + 10_000), on, 18.0);
-        let bg = FG.a(0.07 + 0.09 * h.t).mix(FG, sel);
+        let bg = FG.a(0.07 + 0.09 * h.t).mix(self.th.mark, sel);
         self.g.rect(b, b.h / 2.0, bg);
         self.g.text(s, b, st, DIM.mix(FG, h.t).mix(DARK, sel), Al::C);
         h.clicked

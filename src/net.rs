@@ -127,26 +127,26 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Ask>) {
     let (mut city, mut at) = (String::new(), None);
     let mut sky_due = Instant::now() + LONG;
     // The song wanted, tries left, and when to try.
-    let mut song: Option<(crate::lyrics::Song, u8, Instant)> = None;
+    let mut song: Option<(crate::lyrics::Song, bool, u8, Instant)> = None;
     loop {
-        let due = song.as_ref().map_or(sky_due, |s| s.2.min(sky_due));
+        let due = song.as_ref().map_or(sky_due, |s| s.3.min(sky_due));
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(Ask::City(c)) => (city, at, sky_due) = (c, None, Instant::now()),
             // Someone skipping through songs should not cause a request for each.
-            Ok(Ask::Lyrics(s)) => {
-                song = Some((s, 3, Instant::now() + Duration::from_millis(700)));
+            Ok(Ask::Lyrics(s, latin)) => {
+                song = Some((s, latin, 3, Instant::now() + Duration::from_millis(700)));
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(_) => {}
         }
-        if let Some((s, tries, _)) = song.take_if(|s| s.2 <= Instant::now()) {
-            match crate::lyrics::find(&s) {
+        if let Some((s, latin, tries, _)) = song.take_if(|s| s.3 <= Instant::now()) {
+            match crate::lyrics::find(&s, latin) {
                 Ok(lines) => {
                     hub.lock().lyrics = Some(crate::lyrics::Lyrics { song: s, lines });
                     hub.wake();
                 }
-                Err(()) if tries > 1 => song = Some((s, tries - 1, Instant::now() + Duration::from_secs(12))),
+                Err(()) if tries > 1 => song = Some((s, latin, tries - 1, Instant::now() + Duration::from_secs(12))),
                 Err(()) => crate::log::fault("lyrics", 0),
             }
         }
@@ -243,7 +243,7 @@ impl Share {
     }
 }
 
-fn token() -> String {
+pub fn token() -> String {
     // RandomState is seeded by the operating system.
     (0..2).map(|_| format!("{:016x}", RandomState::new().build_hasher().finish())).collect()
 }

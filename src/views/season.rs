@@ -1,6 +1,7 @@
 //! Small scenes for the gap in the closed notch, chosen by the date.
 //! Each is a pure function of time, so frames can be skipped or paused freely.
 
+use super::everyday::*;
 use super::festive::*;
 use super::*;
 use crate::anim::smooth;
@@ -44,14 +45,18 @@ pub fn season(cx: &mut Cx, b: R) {
     let still = still(cx).is_some();
     let t = if still { 5.2 } else { (cx.ui.now % 7200.0) as f32 };
     if !still {
-        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins) { 1.0 / 41.0 } else { 1.0 / 33.0 };
+        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins | Race | Tire | Rocket | Ball | Heartbeat) { 1.0 / 41.0 } else { 1.0 / 33.0 };
     }
-    cx.v.gap = Some((b, cx.ui.g.pixels(r(b.x - 5.0, b.y, b.w + 10.0, b.h))));
+    // On a see-through notch nothing can be painted over, so there the whole frame is drawn again.
+    let solid = !cx.ui.g.glass;
+    cx.v.gap = solid.then(|| (b, cx.ui.g.pixels(r(b.x - 5.0, b.y, b.w + 10.0, b.h))));
     let g = &cx.ui.g;
     // Kept clear of the outline. Painting the background makes this enough for a frame of its own.
     let area = r(b.x - 4.0, b.y + 2.2, b.w + 8.0, b.h - 4.4);
     g.clip(area);
-    g.rect(area, 0.0, cx.ui.th.bg);
+    if solid {
+        g.rect(area, 0.0, cx.ui.th.bg);
+    }
     match s {
         Snow => snow(g, b, t),
         Fireworks => fireworks(g, b, t),
@@ -71,6 +76,15 @@ pub fn season(cx: &mut Cx, b: R) {
         Leaves => leaves(g, b, t),
         Clover => clover(g, b, t),
         Candles => candles(g, b, t),
+        Race => race(g, b, t),
+        Tire => tire(g, b, t),
+        Rocket => rocket(g, b, t),
+        Train => train(g, b, t),
+        Plane => plane(g, b, t),
+        Ball => ball(g, b, t),
+        Fish => fish(g, b, t),
+        Campfire => campfire(g, b, t),
+        Heartbeat => heartbeat(g, b, t),
     }
     g.unclip();
 }

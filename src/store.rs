@@ -19,6 +19,79 @@ pub struct Snippet {
     pub text: String,
 }
 
+/// Where the notch was left.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Place {
+    pub tab: String,
+    /// Of the widgets.
+    pub page: usize,
+    /// Of the clipboard: history or snippets.
+    pub clips: usize,
+}
+
+/// Everything on the Customize page that is a matter of taste. The default is the notch as it comes.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Look {
+    /// The notch in a colour of one's own: how strong, 0 for the surface's, and which hue.
+    pub depth: f32,
+    pub hue: f32,
+    /// What is switched on or chosen, in a hue of one's own.
+    pub accent: Option<f32>,
+    /// How see-through the notch is, up to 0.6.
+    pub glass: f32,
+    /// Roundness of the corners, 1 as it comes.
+    pub round: f32,
+    /// Extra length of the closed notch, and its size.
+    pub long: f32,
+    pub tall: f32,
+    /// Length of the slit, 1 as it comes, and its thickness.
+    pub slit_long: f32,
+    pub slit: f32,
+    pub speed: f32,
+    /// Milliseconds before it opens and closes.
+    pub open_after: f32,
+    pub close_after: f32,
+    /// What the closed notch shows, as indexes into `idle::LEFT`, `MIDDLE` and `RIGHT`.
+    pub left: usize,
+    pub middle: usize,
+    pub right: usize,
+    /// Whether these are there at all, whatever each end is set to.
+    pub clock: bool,
+    pub battery: bool,
+    pub mic: bool,
+    pub camera: bool,
+    /// The song takes the place of the clock.
+    pub song: bool,
+}
+impl Default for Look {
+    fn default() -> Self {
+        Look { depth: 0.0, hue: 0.6, accent: None, glass: 0.0, round: 1.0, long: 0.0, tall: 1.0, slit_long: 1.0, slit: 10.0, speed: 1.0, open_after: 70.0, close_after: 200.0, left: 0, middle: 0, right: 0, clock: true, battery: true, mic: true, camera: true, song: true }
+    }
+}
+impl Look {
+    /// Keeps a file edited by hand from making a notch that cannot be used.
+    fn sane(&mut self) {
+        let d = Look::default();
+        let fix = |v: &mut f32, a: f32, b: f32, d: f32| *v = if v.is_finite() { v.clamp(a, b) } else { d };
+        fix(&mut self.depth, 0.0, 1.0, d.depth);
+        fix(&mut self.hue, 0.0, 1.0, d.hue);
+        fix(&mut self.glass, 0.0, 0.6, d.glass);
+        fix(&mut self.round, 0.2, 1.2, d.round);
+        fix(&mut self.long, 0.0, 200.0, d.long);
+        fix(&mut self.tall, 0.8, 1.3, d.tall);
+        fix(&mut self.slit_long, 0.5, 2.0, d.slit_long);
+        fix(&mut self.slit, 6.0, 18.0, d.slit);
+        fix(&mut self.speed, 0.5, 2.0, d.speed);
+        fix(&mut self.open_after, 0.0, 1000.0, d.open_after);
+        fix(&mut self.close_after, 0.0, 2000.0, d.close_after);
+        if let Some(a) = &mut self.accent {
+            fix(a, 0.0, 1.0, d.hue);
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -84,6 +157,21 @@ pub struct Config {
     /// Tabs in the person's own order; any not named follow in the usual one.
     pub tab_order: Vec<String>,
     pub tab_hidden: Vec<String>,
+    /// The same for the panels of the widgets tab.
+    pub panel_order: Vec<String>,
+    pub panel_hidden: Vec<String>,
+    /// Opens where it was left, also after a restart.
+    pub keep_place: bool,
+    pub place: Place,
+    /// Lines too long for the notch move along with the song.
+    pub slide_words: bool,
+    /// Indian languages other than Malayalam in English letters.
+    pub latin_words: bool,
+    /// Over a browser it is a notch while nothing is behind it, and an island otherwise.
+    pub yield_tabs: bool,
+    pub look: Look,
+    /// Other computers on this network can find this one and offer it files.
+    pub lan: bool,
     /// The welcome cards are done with. Settings from before they existed count as yes.
     #[serde(default = "yes")]
     pub welcomed: bool,
@@ -137,6 +225,15 @@ impl Default for Config {
             device_note: true,
             tab_order: vec![],
             tab_hidden: vec![],
+            panel_order: vec![],
+            panel_hidden: vec![],
+            keep_place: true,
+            place: Place::default(),
+            slide_words: true,
+            latin_words: true,
+            yield_tabs: true,
+            look: Look::default(),
+            lan: false,
             welcomed: false,
             reminders: vec![],
         }
@@ -155,8 +252,11 @@ pub fn file() -> PathBuf {
 /// Loads settings. A file that cannot be read as settings is kept beside the new one.
 pub fn load(path: &Path) -> Config {
     let Ok(s) = std::fs::read_to_string(path) else { return Config::default() };
-    match serde_json::from_str(&s) {
-        Ok(c) => c,
+    match serde_json::from_str::<Config>(&s) {
+        Ok(mut c) => {
+            c.look.sane();
+            c
+        }
         Err(_) => {
             let _ = std::fs::copy(path, path.with_extension("broken.json"));
             Config::default()
@@ -188,6 +288,9 @@ mod tests {
         let mut c = Config::default();
         c.todos.push(Todo { text: "Zażółć \"quotes\"".into(), done: true });
         c.shelf.push(PathBuf::from(r"C:\a b\c.png"));
+        c.place = Place { tab: "Widgets".into(), page: 1, clips: 1 };
+        c.look = Look { hue: 0.25, accent: Some(0.5), tall: 1.2, left: 2, song: false, ..Default::default() };
+        c.panel_hidden.push("Battery".into());
         save(&p, &c).unwrap();
         save(&p, &c).unwrap();
         assert_eq!(load(&p), c);
@@ -208,5 +311,9 @@ mod tests {
         assert_eq!((c.city.as_str(), c.shape, c.sites.len()), ("Oslo", 1, 3));
         assert!(c.welcomed && !Config::default().welcomed, "only newcomers are welcomed");
         assert!(c.auto_update && c.notices == 0 && c.tab_hidden.is_empty());
+        assert!(!c.lan && c.keep_place && c.yield_tabs && c.look == Look::default());
+        let mut c: Config = serde_json::from_str(r#"{"look":{"slit":900,"tall":-3,"glass":1}}"#).unwrap();
+        c.look.sane();
+        assert_eq!((c.look.slit, c.look.tall, c.look.glass, c.look.speed), (18.0, 0.8, 0.6, 1.0));
     }
 }

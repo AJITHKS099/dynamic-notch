@@ -76,6 +76,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     let (update, _j) = channel();
     let (notify, _k) = channel();
     let (fans, _m) = channel();
+    let (lan, _n) = channel();
     let files: Vec<PathBuf> = ["Sunset over sea.png", "Launch teaser.mp4", "Night drive.mp3", "Invoice-October.pdf", "Brand kit.zip", "Notes.docx"].iter().map(|n| dir.join("files").join(n)).collect();
     std::fs::create_dir_all(dir.join("files")).ok();
     for f in &files {
@@ -102,7 +103,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         cfg.surface = i;
     }
     let g = Gfx::new(None, (WIN_W * zoom) as u32, (WIN_H * zoom) as u32, zoom)?;
-    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, fans }, cfg);
+    let mut app = App::new(g, hub.clone(), Cmds { media, audio, sys, bright, night, near, ask, thumb, chore, update, notify, fans, lan }, cfg);
     for k in [
         Kind::Image(art.clone(), Arc::new(vec![]), (240, 240)),
         Kind::Colour("#FF2D55".into(), hex(0xFF2D55)),
@@ -142,6 +143,9 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         app.open = true;
         app.cfg.chats_asked = false;
         return shot(&mut app, "19-chats");
+    }
+    if std::env::var_os("SNAP_NEW").is_some() {
+        return newest(&mut app, &hub, &shot);
     }
     shot(&mut app, "00-idle")?;
     // Every frame of opening and closing at 165 Hz, for measuring how steady the picture is.
@@ -317,6 +321,7 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     app.view.phone = true;
     shot(&mut app, "11-Phone")?;
     app.view.share = None;
+    app.view.phone = false;
     app.view.tab = Tab::Music;
     app.cfg.art_backdrop = true;
     shot(&mut app, "12-Backdrop")?;
@@ -407,4 +412,108 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
     }
     app.open = false;
     shot(&mut app, "30-empty-idle")
+}
+
+type Shot<'a> = &'a dyn Fn(&mut App, &str) -> windows::core::Result<()>;
+
+/// What can be customized, and the computers on the shelf page. Alone with SNAP_NEW set.
+fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()> {
+    use crate::lan::{Offer, Peer};
+    use crate::net::Move;
+    use crate::store::Look;
+    use crate::views::board::Panel;
+    let media = hub.lock().media.take();
+    hub.lock().sys.call = None;
+    // Each scene that belongs to no day, at a few moments.
+    for i in 18..crate::views::SCENE_NAMES.len() {
+        app.cfg.decor = i + 2;
+        for k in 0..6 {
+            app.ui.now = 11.0 + k as f64 * 0.63;
+            shot(app, &format!("n-scene-{}-{k}", crate::views::SCENE_NAMES[i]))?;
+        }
+    }
+    app.ui.now = 10.0;
+    app.cfg.decor = 20;
+    // Closed, in other shapes.
+    let looks = [
+        ("tall", Look { tall: 1.3, round: 0.5, ..Default::default() }),
+        ("small", Look { tall: 0.8, long: 60.0, ..Default::default() }),
+        ("dates", Look { left: 1, middle: 1, right: 0, mic: false, ..Default::default() }),
+        ("noclock", Look { clock: false, mic: false, camera: false, ..Default::default() }),
+        ("bare", Look { clock: false, battery: false, middle: 2, mic: false, camera: false, ..Default::default() }),
+        ("glass", Look { glass: 0.5, ..Default::default() }),
+        ("blue", Look { depth: 0.7, hue: 0.62, ..Default::default() }),
+    ];
+    for (n, l) in looks {
+        app.cfg.look = l;
+        for shape in [0, 1] {
+            app.cfg.shape = shape;
+            app.slit = false;
+            shot(app, &format!("n-look-{n}-{shape}"))?;
+        }
+        app.slit = true;
+        app.cfg.look.slit = 16.0;
+        shot(app, &format!("n-look-{n}-slit"))?;
+        app.slit = false;
+    }
+    app.cfg.look = Look::default();
+    app.cfg.decor = 0;
+    hub.lock().media = media;
+    app.open = true;
+    // Widgets with some panels gone.
+    app.view.tab = Tab::Widgets;
+    let all = [Panel::Clock, Panel::Todo, Panel::Weather, Panel::Battery, Panel::Stats, Panel::Timer, Panel::Reminders];
+    for (n, keep) in [
+        ("example", &[Panel::Clock, Panel::Weather, Panel::Stats, Panel::Timer, Panel::Reminders][..]),
+        ("three", &[Panel::Clock, Panel::Todo, Panel::Battery, Panel::Reminders]),
+        ("two", &[Panel::Weather, Panel::Battery, Panel::Reminders]),
+        ("one-big", &[Panel::Todo, Panel::Timer]),
+        ("timer", &[Panel::Timer]),
+        ("stats", &[Panel::Stats]),
+        ("clock", &[Panel::Clock]),
+        ("weather", &[Panel::Weather]),
+        ("glass", &[Panel::Clock, Panel::Todo, Panel::Weather, Panel::Battery, Panel::Reminders]),
+    ] {
+        app.cfg.look.glass = if n == "glass" { 0.5 } else { 0.0 };
+        app.cfg.panel_hidden = all.iter().filter(|p| !keep.contains(p)).map(|p| format!("{p:?}")).collect();
+        for page in 0..if n == "example" { 3 } else { 1 } {
+            app.view.page = page;
+            shot(app, &format!("n-panels-{n}-{page}"))?;
+        }
+    }
+    app.cfg.panel_hidden.clear();
+    app.view.page = 0;
+    // The colours of the look on an open page.
+    app.view.tab = Tab::Music;
+    app.cfg.look = Look { depth: 0.6, hue: 0.8, accent: Some(0.13), round: 0.4, ..Default::default() };
+    shot(app, "n-open-colours")?;
+    app.cfg.look = Look::default();
+    app.view.settings = true;
+    shot(app, "n-settings")?;
+    app.view.custom = true;
+    app.cfg.decor = 21;
+    app.cfg.look = Look { depth: 0.6, accent: Some(0.3), ..Default::default() };
+    for i in 0..10 {
+        app.ui.scroll.insert("customize", (i as f32 * 430.0, i as f32 * 430.0));
+        shot(app, &format!("n-customize-{i}"))?;
+    }
+    app.cfg.look = Look::default();
+    app.cfg.decor = 0;
+    app.view.settings = false;
+    // Other computers.
+    app.view.tab = Tab::Shelf;
+    shot(app, "n-shelf")?;
+    app.view.lan = true;
+    shot(app, "n-pcs-off")?;
+    app.cfg.lan = true;
+    hub.lock().lan.me = "DESK-PC".into();
+    shot(app, "n-pcs-none")?;
+    hub.lock().lan.peers = ["ANNA-LAPTOP", "DESKTOP-9K2LQ7TTX3"].iter().map(|n| Peer::new(n.to_string(), n.to_string(), ([192, 168, 0, 2], 1).into())).collect();
+    shot(app, "n-pcs")?;
+    hub.lock().lan.offer = Some(Offer { n: 1, from: "ANNA-LAPTOP".into(), names: ["Holiday pictures from the summer.zip", "a.pdf", "b.pdf", "c.pdf", "d.pdf"].map(String::from).to_vec(), size: 48_200_000 });
+    shot(app, "n-pcs-offer")?;
+    hub.lock().lan.offer = None;
+    hub.lock().lan.with = "ANNA-LAPTOP".into();
+    hub.lock().lan.moves = [("Holiday.zip", 60, None), ("a.pdf", 100, Some(true))].map(|(n, done, ok)| Move { name: n.into(), incoming: true, done, total: 100, ok }).to_vec();
+    shot(app, "n-pcs-moving")
 }

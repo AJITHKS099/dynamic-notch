@@ -1,9 +1,12 @@
 //! Everything drawn inside the island. The panel's own top-left corner is the origin.
 
 mod agents;
+pub mod board;
+mod custom;
 mod clips;
 mod chat_ask;
 mod consent;
+mod computers;
 mod idle;
 mod lyrics;
 mod media;
@@ -11,6 +14,7 @@ mod nearby;
 pub mod notice;
 mod panels;
 mod reminders;
+mod everyday;
 mod festive;
 mod season;
 mod settings;
@@ -37,7 +41,6 @@ use std::path::PathBuf;
 pub const W: f32 = 750.0;
 pub const IDLE_H: f32 = 66.0;
 /// Height of the slit shown while a window is maximized.
-pub const SLIT_H: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -102,18 +105,21 @@ impl Tab {
     }
 }
 
-/// Every tab in the person's order, and whether it is shown. At least one always is.
+/// Every tab in the person's order, and whether it is shown. At least one always is. The widgets go with their
+/// last panel.
 pub fn arranged(c: &Config) -> Vec<(Tab, &'static str, bool)> {
     let key = |t: Tab| format!("{t:?}");
     let mut l: Vec<_> = TABS.iter().enumerate().map(|(i, (t, icon))| {
         let k = key(*t);
         let at = c.tab_order.iter().position(|o| *o == k).unwrap_or(100 + i);
-        (at, (*t, *icon, !c.tab_hidden.contains(&k)))
+        (at, (*t, *icon, !c.tab_hidden.contains(&k) && (*t != Tab::Widgets || board::panels(c).iter().any(|p| p.3))))
     }).collect();
     l.sort_by_key(|e| e.0);
     let mut l: Vec<_> = l.into_iter().map(|e| e.1).collect();
     if l.iter().all(|t| !t.2) {
-        l[0].2 = true;
+        // Not an empty one.
+        let i = l.iter().position(|t| t.0 != Tab::Widgets).unwrap_or(0);
+        l[i].2 = true;
     }
     l
 }
@@ -122,6 +128,11 @@ pub fn landing(c: &Config, now: Tab) -> Tab {
     let l = arranged(c);
     let shown = |t: &&(Tab, &str, bool)| t.2;
     l.iter().filter(shown).find(|t| t.0 == now).or(l.iter().find(shown)).map_or(now, |t| t.0)
+}
+
+/// The first tab there is.
+pub fn first(c: &Config) -> Tab {
+    arranged(c).iter().find(|t| t.2).map_or(Tab::Music, |t| t.0)
 }
 
 pub enum Action {
@@ -161,14 +172,22 @@ pub struct View {
     pub clip_tab: usize,
     pub copied: Option<(usize, f64)>,
     pub page: usize,
+    /// A panel shown although it is switched off, because it has something to say.
+    pub also: Option<board::Panel>,
+    /// Until when a second click resets the look.
+    pub sure: f64,
+    /// The settings card shows its Customize page.
+    pub custom: bool,
+    /// How far a long line of lyrics has moved: which line, and by how much.
+    pub slid: (f32, f32),
     pub adding: bool,
     pub city_edit: bool,
     /// The tab last noted in the log.
     pub noted: Option<Tab>,
     /// The country list in the settings is open.
     pub countries: bool,
-    /// Height of everything in the settings card.
-    pub settings_h: f32,
+    /// Height of everything on the two pages of the settings card.
+    pub settings_h: [f32; 2],
     /// Country and day last asked about.
     pub fest_asked: (String, i32),
     pub timer: Option<(f64, f64)>,
@@ -177,6 +196,11 @@ pub struct View {
     pub share_failed: bool,
     /// The phone screen covers the shelf.
     pub phone: bool,
+    /// The other computers cover the shelf.
+    pub lan: bool,
+    /// The last offer from one that was announced, and when.
+    pub offer: u64,
+    pub offered: Option<std::time::Instant>,
     /// Progress of files going to or from the phone.
     pub sending: Option<f32>,
     pub press: (f32, f32),
@@ -224,12 +248,12 @@ pub struct View {
     pub welcome: usize,
     /// Things on their way to a place, such as tabs being rearranged.
     pub slides: std::collections::HashMap<Id, f32>,
-    /// The tab picked up in the settings: where it was grabbed, where the mouse was, and whether it moved.
-    pub carry: Option<(Tab, f32, f32, bool)>,
+    /// The tile picked up in the settings: where it was grabbed, where the mouse was, and whether it moved.
+    pub carry: Option<(Id, f32, f32, bool)>,
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: 1400.0, fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, also: None, custom: false, lan: false, offer: 0, offered: None, sure: 0.0, slid: (-2.0, 0.0), adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: [1400.0; 2], fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
     }
 }
 
@@ -332,7 +356,7 @@ pub fn header(cx: &mut Cx) {
         let on = cx.ui.fade(("tabon", i), cx.v.tab == *tab, 20.0);
         cx.ui.g.icon(icon, x, y, 24.0, FAINT.mix(FG, on.max(h.t * 0.7)));
         if on > 0.0 {
-            cx.ui.g.rect(r(x - 2.5, 41.0, 5.0, 5.0), 1.0, FG.a(on));
+            cx.ui.g.rect(r(x - 2.5, 41.0, 5.0, 5.0), 1.0, cx.ui.th.mark.a(on));
         }
         // Someone is waiting for an answer.
         if *tab == Tab::Agents && cx.s.agents.iter().any(|a| a.mood == crate::agents::Mood::Needs) {
@@ -414,8 +438,21 @@ pub fn backdrop(cx: &mut Cx, h: f32, tab: Tab) {
     }
 }
 
-pub fn themes(i: usize) -> Theme {
-    let t = |bg, card, edge, accent| Theme { bg: hex(bg), card: hex(card), edge: hex(edge), accent: hex(accent) };
+/// The surface, with the person's own colours over it.
+pub fn theme(c: &Config) -> Theme {
+    let (mut t, l) = (themes(c.surface), &c.look);
+    if l.depth > 0.0 {
+        let d = l.depth;
+        (t.bg, t.card, t.edge) = (hsv(l.hue, 0.62, 0.05 + 0.15 * d), hsv(l.hue, 0.5, 0.11 + 0.17 * d), hsv(l.hue, 0.42, 0.18 + 0.27 * d));
+    }
+    if let Some(h) = l.accent {
+        t.mark = hsv(h, 0.5, 1.0);
+        t.accent = t.mark;
+    }
+    t
+}
+fn themes(i: usize) -> Theme {
+    let t = |bg, card, edge, accent| Theme { bg: hex(bg), card: hex(card), edge: hex(edge), accent: hex(accent), mark: FG };
     match i {
         1 => t(0x232427, 0x33343A, 0x4A4C52, 0xE4E6EA),
         2 => t(0x24141A, 0x37212A, 0x6B3B4B, 0xF7A8BD),
@@ -432,7 +469,9 @@ pub const WHITE: usize = 6;
 pub const SHAPES: [&str; 2] = ["Island", "Notch"];
 pub const PROGRESS: [&str; 6] = ["Wave", "Pixels", "Comet", "Song shape", "Simple", "Hearts"];
 pub const VISUALS: [&str; 4] = ["Pixels", "Bars", "Wave", "Off"];
-pub const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
+/// The first three were there first; the others came later. `SIZE_ORDER` is how they are listed.
+pub const SIZES: [&str; 5] = ["Smallest", "Small", "Medium", "Large", "Largest"];
+pub const SIZE_ORDER: [usize; 5] = [3, 0, 1, 2, 4];
 
 #[cfg(test)]
 mod tests {
@@ -452,5 +491,8 @@ mod tests {
         c.tab_hidden = TABS.iter().map(|t| format!("{:?}", t.0)).collect();
         assert_eq!(arranged(&c).iter().filter(|t| t.2).count(), 1, "never none at all");
         assert_eq!(landing(&c, Tab::Web), Tab::Shelf);
+        c.tab_hidden.clear();
+        c.panel_hidden = board::PANELS.iter().map(|p| format!("{:?}", p.0)).collect();
+        assert!(!arranged(&c).iter().any(|t| t.0 == Tab::Widgets && t.2), "no empty tab");
     }
 }

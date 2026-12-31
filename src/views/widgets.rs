@@ -1,6 +1,7 @@
-//! Clock, to-do, weather and battery; then PC stats and a timer; then reminders.
+//! Clock, to-do, weather, battery, PC stats, a timer and reminders. `board` says which are where.
 
 use super::*;
+use super::board::{pages, place, sign, Panel, Side};
 use super::sky;
 use crate::media::clock;
 use crate::store::Todo;
@@ -98,46 +99,53 @@ fn world(key: &str) -> Option<(u16, u16)> {
     }
 }
 
-const A: R = r(30.0, 52.0, 337.0, 134.0);
-const B: R = r(383.0, 52.0, 337.0, 134.0);
-const C: R = r(30.0, 201.0, 337.0, 134.0);
-const D: R = r(383.0, 201.0, 337.0, 134.0);
-
 pub fn draw(cx: &mut Cx) {
-    if cx.v.page == 0 {
-        in_own_colours(cx, time);
-        todo(cx);
-        in_own_colours(cx, weather);
-        battery(cx);
-    } else if cx.v.page == 1 {
-        stats(cx);
-        timer(cx);
-    } else {
-        super::reminders::draw(cx);
+    let all = pages(cx.c, cx.v.also);
+    if all.is_empty() {
+        cx.ui.g.text("Every panel is switched off. Settings, Customize brings them back.", r(30.0, 52.0, 690.0, 283.0), T21, DIM, Al::C);
+        return;
     }
-    // The round button in the middle swaps pages.
-    let (x, y) = (375.0, 193.5);
+    let n = cx.v.page.min(all.len() - 1);
+    let (l, button) = place(&all[n], all.len() > 1);
+    for (p, b, side) in l {
+        match p {
+            Panel::Clock => in_own_colours(cx, b, time),
+            Panel::Todo => todo(cx, b),
+            Panel::Weather => in_own_colours(cx, b, weather),
+            Panel::Battery => {
+                // In a tall column the round button stands where its sign would be.
+                let room = if side == Side::Left && b.h > 200.0 { 28.0 } else { 0.0 };
+                battery(cx, b, room);
+            }
+            Panel::Stats => stats(cx, b, side),
+            Panel::Timer => timer(cx, b, side),
+            Panel::Reminders => super::reminders::draw(cx),
+        }
+    }
+    // The round button turns to the next page.
+    let Some((x, y)) = button else { return };
+    let next = (n + 1) % all.len();
     let h = cx.ui.hit(("page", 0), r(x - 37.0, y - 37.0, 74.0, 74.0));
     let bg = cx.ui.th.bg;
     cx.ui.g.circle(x, y, 40.0, bg);
     cx.ui.g.circle(x, y, 36.0, hex(0x232323).mix(hex(0x383838), h.t));
     cx.ui.g.ring(x, y, 36.0, 1.5, FG.a(0.16));
-    cx.ui.g.icon([icons::TIMER, icons::BELL, icons::GRID][cx.v.page % 3], x, y, 29.0, FG);
+    cx.ui.g.icon(sign(&all[next]), x, y, 29.0, FG);
     if h.clicked {
-        cx.v.page = (cx.v.page + 1) % 3;
+        cx.v.page = next;
     }
 }
 
 /// The living pictures and the words on them look the same in white mode.
-fn in_own_colours(cx: &mut Cx, draw: fn(&mut Cx)) {
+fn in_own_colours(cx: &mut Cx, b: R, draw: fn(&mut Cx, R)) {
     let was = std::mem::replace(&mut cx.ui.g.light, false);
-    draw(cx);
+    draw(cx, b);
     cx.ui.g.light = was;
 }
 
-fn time(cx: &mut Cx) {
+fn time(cx: &mut Cx, a: R) {
     let (now, sun) = here(cx.s, cx.v.pretend);
-    sky::lake(cx, A, now, sun);
+    sky::lake(cx, a, now, sun);
     let (h, m, d) = local_time();
     // Sample pictures show the time their sky has.
     let off = cx.v.pretend.map_or(0, |p| p - (h as i32 * 60 + m as i32));
@@ -149,38 +157,39 @@ fn time(cx: &mut Cx) {
     let (t, ap) = hm(h, m, cx.c.clock24);
     let big = St(46.0, 650, false);
     let w = cx.ui.g.measure(&t, big);
-    cx.ui.g.text(&t, r(52.0, 62.0, 200.0, 60.0), big, FG, Al::L);
-    cx.ui.g.text(ap, r(60.0 + w, 86.0, 60.0, 30.0), T21, FG.a(0.8), Al::L);
-    cx.ui.g.text(["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][d as usize % 7], r(260.0, 64.0, 85.0, 30.0), T21M, FG, Al::R);
+    cx.ui.g.text(&t, r(a.x + 22.0, a.y + 10.0, 200.0, 60.0), big, FG, Al::L);
+    cx.ui.g.text(ap, r(a.x + 30.0 + w, a.y + 34.0, 60.0, 30.0), T21, FG.a(0.8), Al::L);
+    cx.ui.g.text(["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][d as usize % 7], r(a.x + a.w - 107.0, a.y + 12.0, 85.0, 30.0), T21M, FG, Al::R);
     let (city, key) = CITIES[cx.c.world % CITIES.len()];
-    let b = r(40.0, 136.0, 317.0, 40.0);
+    let y = a.y + a.h - 50.0;
+    let b = r(a.x + 10.0, y, a.w - 20.0, 40.0);
     let hh = cx.ui.hit(("world", 0), b);
     cx.ui.g.rect(b, 14.0, FG.a(0.06 * hh.t));
-    cx.ui.g.icon(icons::GLOBE, 62.0, 156.0, 21.0, FG.a(0.75 + 0.25 * hh.t));
-    cx.ui.g.text(city, r(82.0, 136.0, 160.0, 40.0), T21, FG, Al::L);
+    cx.ui.g.icon(icons::GLOBE, a.x + 32.0, y + 20.0, 21.0, FG.a(0.75 + 0.25 * hh.t));
+    cx.ui.g.text(city, r(a.x + 52.0, y, 160.0, 40.0), T21, FG, Al::L);
     if let Some((h, m)) = world(key).map(|(h, m)| at(h, m)) {
         let (t, ap) = hm(h, m, cx.c.clock24);
-        cx.ui.g.text(format!("{t} {ap}").trim(), r(220.0, 136.0, 125.0, 40.0), T21, FG, Al::R);
+        cx.ui.g.text(format!("{t} {ap}").trim(), r(a.x + a.w - 147.0, y, 125.0, 40.0), T21, FG, Al::R);
     }
     if hh.clicked {
         cx.c.world = (cx.c.world + 1) % CITIES.len();
     }
 }
 
-fn todo(cx: &mut Cx) {
+fn todo(cx: &mut Cx, a: R) {
     let all = !cx.c.todos.is_empty() && cx.c.todos.iter().all(|t| t.done);
-    sky::ticks(cx, B, all);
+    sky::ticks(cx, a, all);
     let open = cx.c.todos.iter().filter(|t| !t.done).count();
-    cx.ui.g.text(&format!("To do  {open}"), r(406.0, 62.0, 200.0, 36.0), T21M, FG, Al::L);
-    let h = cx.ui.hit(("todoadd", 0), r(660.0, 61.0, 40.0, 40.0));
-    cx.ui.g.circle(680.0, 81.0, 18.0, FG.a(0.1 + 0.12 * h.t));
-    cx.ui.g.icon(icons::PLUS, 680.0, 81.0, 20.0, DIM.mix(FG, h.t));
+    cx.ui.g.text(&format!("To do  {open}"), r(a.x + 23.0, a.y + 10.0, 200.0, 36.0), T21M, FG, Al::L);
+    let h = cx.ui.hit(("todoadd", 0), r(a.x + a.w - 60.0, a.y + 9.0, 40.0, 40.0));
+    cx.ui.g.circle(a.x + a.w - 40.0, a.y + 29.0, 18.0, FG.a(0.1 + 0.12 * h.t));
+    cx.ui.g.icon(icons::PLUS, a.x + a.w - 40.0, a.y + 29.0, 20.0, DIM.mix(FG, h.t));
     let id = ("todofield", 0);
     if h.clicked {
         cx.ui.focus(id, "");
     }
     if cx.ui.focus == Some(id) {
-        if let Some(t) = cx.ui.field(id, r(400.0, 112.0, 304.0, 48.0), "") {
+        if let Some(t) = cx.ui.field(id, r(a.x + 17.0, a.y + 60.0, a.w - 33.0, 48.0), "") {
             if !t.is_empty() {
                 cx.c.todos.insert(0, Todo { text: t, done: false });
                 // Ready for the next one.
@@ -190,10 +199,10 @@ fn todo(cx: &mut Cx) {
         return;
     }
     if cx.c.todos.is_empty() {
-        cx.ui.g.text("Nothing to do", r(406.0, 112.0, 260.0, 34.0), T21, DIM, Al::L);
+        cx.ui.g.text("Nothing to do", r(a.x + 23.0, a.y + 60.0, 260.0, 34.0), T21, DIM, Al::L);
         return;
     }
-    let area = r(396.0, 103.0, 312.0, 74.0);
+    let area = r(a.x + 13.0, a.y + 51.0, a.w - 25.0, a.h - 60.0);
     let len = cx.c.todos.len() as f32 * 34.0;
     let off = cx.ui.scroller("todo", area, len, area.h, 34.0);
     cx.ui.g.clip(area);
@@ -232,23 +241,23 @@ fn todo(cx: &mut Cx) {
     }
 }
 
-fn weather(cx: &mut Cx) {
+fn weather(cx: &mut Cx, a: R) {
     let id = ("cityfield", 0);
     let w = cx.s.weather.clone();
-    let h = cx.ui.hit(("weather", 0), C);
+    let h = cx.ui.hit(("weather", 0), a);
     let ok = match &w {
         Some(Ok(w)) if !cx.v.city_edit => w.clone(),
         _ => {
             let (now, sun) = here(cx.s, cx.v.pretend);
-            sky::weather(cx, C, now, sun, 2, 20.0);
+            sky::weather(cx, a, now, sun, 2, 20.0);
             let s = match &w {
                 Some(Err(e)) => e.as_str(),
                 None if !cx.c.city.is_empty() => "Loading weather",
                 _ => "Weather",
             };
-            cx.ui.g.text(s, r(52.0, 214.0, 260.0, 36.0), T21M, FG, Al::L);
+            cx.ui.g.text(s, r(a.x + 22.0, a.y + 13.0, 260.0, 36.0), T21M, FG, Al::L);
             if cx.v.city_edit {
-                if let Some(t) = cx.ui.field(id, r(46.0, 262.0, 305.0, 48.0), "City") {
+                if let Some(t) = cx.ui.field(id, r(a.x + 16.0, a.y + 61.0, a.w - 32.0, 48.0), "City") {
                     cx.c.city = t.clone();
                     cx.s.weather = None;
                     let _ = cx.cmd.ask.send(Ask::City(t));
@@ -257,7 +266,7 @@ fn weather(cx: &mut Cx) {
                     cx.v.city_edit = false;
                 }
             } else {
-                cx.ui.g.text(if cx.c.city.is_empty() { "Click to set your city" } else { "Click to change city" }, r(52.0, 280.0, 300.0, 34.0), T20, FG.a(0.8 + 0.2 * h.t), Al::L);
+                cx.ui.g.text(if cx.c.city.is_empty() { "Click to set your city" } else { "Click to change city" }, r(a.x + 22.0, a.y + 79.0, 300.0, 34.0), T20, FG.a(0.8 + 0.2 * h.t), Al::L);
                 if h.clicked {
                     cx.v.city_edit = true;
                     cx.ui.focus(id, "");
@@ -266,56 +275,57 @@ fn weather(cx: &mut Cx) {
             return;
         }
     };
-    sky::weather(cx, C, there(cx.v.pretend, &ok), ok.sun, ok.code, ok.temp);
-    cx.ui.g.text(&format!("{}°", ok.temp.round()), r(50.0, 212.0, 170.0, 66.0), St(52.0, 600, false), FG, Al::L);
+    sky::weather(cx, a, there(cx.v.pretend, &ok), ok.sun, ok.code, ok.temp);
+    cx.ui.g.text(&format!("{}°", ok.temp.round()), r(a.x + 20.0, a.y + 11.0, 170.0, 66.0), St(52.0, 600, false), FG, Al::L);
     let name = if ok.day && ok.code <= 1 { "Sunny" } else { crate::net::sky(ok.code) };
-    cx.ui.g.text(&format!("{name} · {}", ok.place), r(52.0, 294.0, 186.0, 34.0), T20, FG, Al::L);
-    cx.ui.g.text(&format!("H {}°  L {}°", ok.hi.round(), ok.lo.round()), r(220.0, 294.0, 125.0, 34.0), T20, FG, Al::R);
+    cx.ui.g.text(&format!("{name} · {}", ok.place), r(a.x + 22.0, a.y + a.h - 41.0, a.w - 151.0, 34.0), T20, FG, Al::L);
+    cx.ui.g.text(&format!("H {}°  L {}°", ok.hi.round(), ok.lo.round()), r(a.x + a.w - 147.0, a.y + a.h - 41.0, 125.0, 34.0), T20, FG, Al::R);
     if h.clicked {
         cx.v.city_edit = true;
         cx.ui.focus(id, "");
     }
 }
 
-fn battery(cx: &mut Cx) {
+fn battery(cx: &mut Cx, a: R, room: f32) {
     let Some((p, ac)) = cx.s.sys.battery else {
-        sky::tank(cx, D, 0.5, true, hex(0x5AA9FF));
-        cx.ui.g.icon(icons::BOLT, 418.0, D.cy(), 24.0, FG);
-        cx.ui.g.text("This PC runs on mains power", r(440.0, D.y, 268.0, D.h), T20, FG, Al::L);
+        sky::tank(cx, a, 0.5, true, hex(0x5AA9FF));
+        cx.ui.g.icon(icons::BOLT, a.x + room + 35.0, a.cy(), 24.0, FG);
+        cx.ui.g.text("This PC runs on mains power", r(a.x + room + 57.0, a.y, 268.0, a.h), T20, FG, Al::L);
         return;
     };
     let col = if p <= 20 && !ac { RED } else { GREEN };
-    sky::tank(cx, D, p as f32 / 100.0, ac && p < 100, col);
-    cx.ui.g.icon(if ac { icons::BOLT } else { icons::BATTERY }, 422.0, D.cy(), 26.0, FG);
-    cx.ui.g.text("This PC", r(446.0, D.cy() - 28.0, 130.0, 28.0), T21M, FG, Al::L);
+    sky::tank(cx, a, p as f32 / 100.0, ac && p < 100, col);
+    cx.ui.g.icon(if ac { icons::BOLT } else { icons::BATTERY }, a.x + room + 39.0, a.cy(), 26.0, FG);
+    cx.ui.g.text("This PC", r(a.x + room + 63.0, a.cy() - 28.0, 130.0, 28.0), T21M, FG, Al::L);
     let what = if !ac { "On battery" } else if p < 100 { "Charging" } else { "Fully charged" };
-    cx.ui.g.text(what, r(446.0, D.cy(), 130.0, 26.0), T20, FG.a(0.85), Al::L);
-    cx.ui.g.text(&format!("{p}%"), r(560.0, D.y, 138.0, D.h), St(40.0, 600, false), FG, Al::R);
+    cx.ui.g.text(what, r(a.x + room + 63.0, a.cy(), 130.0, 26.0), T20, FG.a(0.85), Al::L);
+    cx.ui.g.text(&format!("{p}%"), r(a.x + a.w - 160.0, a.y, 138.0, a.h), St(40.0, 600, false), FG, Al::R);
 }
 
-fn stats(cx: &mut Cx) {
-    let b = r(30.0, 52.0, 337.0, 283.0);
+fn stats(cx: &mut Cx, b: R, side: Side) {
     cx.card(b);
     let s = cx.s.stats.clone();
     let fans = cx.s.fans.clone();
     // The fans take the space below, so the bars move closer together.
     let gap = if fans.is_some() { 50.0 } else { 64.0 };
-    cx.ui.g.icon(icons::CPU, 64.0, 82.0, 23.0, FG);
-    cx.ui.g.text("PC stats", r(86.0, 64.0, 140.0, 36.0), T21M, FG, Al::L);
-    cx.ui.g.text(if s.argus { "Argus" } else { "Windows" }, r(230.0, 64.0, 115.0, 36.0), T19, DIM, Al::R);
+    cx.ui.g.icon(icons::CPU, b.x + 34.0, 82.0, 23.0, FG);
+    cx.ui.g.text("PC stats", r(b.x + 56.0, 64.0, 140.0, 36.0), T21M, FG, Al::L);
+    cx.ui.g.text(if s.argus { "Argus" } else { "Windows" }, r(b.x + b.w - 137.0, 64.0, 115.0, 36.0), T19, DIM, Al::R);
     for (i, (name, v, t, col)) in [("CPU", s.cpu, s.cpu_temp, 0x5AA9FF), ("GPU", s.gpu, s.gpu_temp, 0xB58CFF), ("RAM", s.ram, None, 0x35E065)].into_iter().enumerate() {
         let y = if fans.is_some() { 106.0 } else { 116.0 } + i as f32 * gap;
-        cx.ui.g.text(name, r(52.0, y, 80.0, 28.0), T21, FG, Al::L);
+        // Leaves room for the round button at the edge.
+        let room = if i == 1 || (i == 2 && fans.is_some()) { 27.0 } else { 0.0 };
+        let left = b.x + 22.0 + if side == Side::Left { room } else { 0.0 };
+        let right = b.x + b.w - 22.0 - if side == Side::Right { room } else { 0.0 };
+        cx.ui.g.text(name, r(left, y, 80.0, 28.0), T21, FG, Al::L);
         let num = v.map_or("–".into(), |v| format!("{}%", v.round()));
         let num = match t {
             Some(t) => format!("{}°   {num}", t.round()),
             None => num,
         };
-        // Leaves room for the round button at the right edge.
-        let right = if i == 1 || (i == 2 && fans.is_some()) { 318.0 } else { 345.0 };
         cx.ui.g.text(&num, r(right - 180.0, y, 180.0, 28.0), M20, FG, Al::R);
-        let w = right - 52.0;
-        cx.ui.g.rect(r(52.0, y + 34.0, w, 7.0), 3.5, FG.a(0.13));
+        let w = right - left;
+        cx.ui.g.rect(r(left, y + 34.0, w, 7.0), 3.5, FG.a(0.13));
         let id = ["scpu", "sgpu", "sram"][i];
         let e = cx.ui.scroll.entry(id).or_insert((0.0, 0.0));
         let to = (v.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
@@ -325,19 +335,19 @@ fn stats(cx: &mut Cx) {
         }
         let p = e.0;
         if p > 0.0 {
-            cx.ui.g.rect(r(52.0, y + 34.0, (w * p).max(7.0), 7.0), 3.5, hex(col));
+            cx.ui.g.rect(r(left, y + 34.0, (w * p).max(7.0), 7.0), 3.5, hex(col));
         }
     }
     if let Some(f) = fans {
-        return fan_row(cx, f);
+        return fan_row(cx, f, b);
     }
     // Many PCs keep the processor's temperature from ordinary programs.
     if s.argus || s.cpu.is_none() || s.cpu_temp.is_some() {
         return;
     }
-    let line = r(52.0, 303.0, 300.0, 26.0);
+    let line = r(b.x + 22.0, 303.0, 300.0, 26.0);
     if s.has_argus {
-        let h = cx.ui.hit(("argus", 0), r(48.0, 300.0, 300.0, 30.0));
+        let h = cx.ui.hit(("argus", 0), r(b.x + 18.0, 300.0, 300.0, 30.0));
         cx.ui.g.text("Open Argus for the CPU temperature", line, St(17.0, 400, false), DIM.mix(FG, h.t), Al::L);
         if h.clicked {
             cx.act.push(Action::Open(crate::stats::exe().to_string_lossy().into_owned()));
@@ -347,7 +357,7 @@ fn stats(cx: &mut Cx) {
     }
 }
 
-fn fan_row(cx: &mut Cx, f: crate::fans::Fans) {
+fn fan_row(cx: &mut Cx, f: crate::fans::Fans, a: R) {
     let failed = f.failed.is_some();
     let note = match f.rpm {
         _ if failed => "not changed".into(),
@@ -355,14 +365,14 @@ fn fan_row(cx: &mut Cx, f: crate::fans::Fans) {
         Some(n) => format!("{n} rpm"),
         None => String::new(),
     };
-    cx.ui.g.text("Fans", r(52.0, 247.0, 60.0, 28.0), T21, FG, Al::L);
-    cx.ui.g.text(&note, r(165.0, 247.0, 180.0, 28.0), if failed { T19 } else { M20 }, if failed { RED } else { FG }, Al::R);
+    cx.ui.g.text("Fans", r(a.x + 22.0, 247.0, 60.0, 28.0), T21, FG, Al::L);
+    cx.ui.g.text(&note, r(a.x + a.w - 202.0, 247.0, 180.0, 28.0), if failed { T19 } else { M20 }, if failed { RED } else { FG }, Al::R);
     let modes = f.maker.modes();
-    let w = 293.0 / modes.len() as f32;
-    cx.ui.g.rect(r(52.0, 276.0, 293.0, 32.0), 16.0, FG.a(0.09));
-    cx.ui.g.text("Experimental. May not work on every laptop.", r(52.0, 310.0, 293.0, 20.0), St(14.5, 400, false), DIM, Al::L);
+    let w = (a.w - 44.0) / modes.len() as f32;
+    cx.ui.g.rect(r(a.x + 22.0, 276.0, a.w - 44.0, 32.0), 16.0, FG.a(0.09));
+    cx.ui.g.text("Experimental. May not work on every laptop.", r(a.x + 22.0, 310.0, 293.0, 20.0), St(14.5, 400, false), DIM, Al::L);
     for (i, name) in modes.iter().enumerate() {
-        let b = r(52.0 + w * i as f32, 276.0, w, 32.0);
+        let b = r(a.x + 22.0 + w * i as f32, 276.0, w, 32.0);
         let h = cx.ui.hit(("fan", i), b);
         let on = f.mode == Some(i);
         if on || h.t > 0.0 {
@@ -376,25 +386,34 @@ fn fan_row(cx: &mut Cx, f: crate::fans::Fans) {
     }
 }
 
-fn timer(cx: &mut Cx) {
-    let b = r(383.0, 52.0, 337.0, 283.0);
+fn timer(cx: &mut Cx, b: R, side: Side) {
     let rang = cx.v.timer_rang.is_some_and(|t| cx.ui.now - t < 30.0);
     let left = cx.v.timer.map(|(end, _)| (end - cx.ui.now).max(0.0)).zip(cx.v.timer).map(|(l, (_, total))| (l as f32, (l / total) as f32));
     sky::dial(cx, b, left, rang && left.is_none());
-    cx.ui.g.icon(icons::TIMER, 421.0, 82.0, 23.0, FG);
-    cx.ui.g.text("Timer", r(443.0, 64.0, 140.0, 36.0), T21M, FG, Al::L);
+    cx.ui.g.icon(icons::TIMER, b.x + 38.0, 82.0, 23.0, FG);
+    cx.ui.g.text("Timer", r(b.x + 60.0, 64.0, 140.0, 36.0), T21M, FG, Al::L);
     let big = St(58.0, 500, true);
-    let mid = r(b.x + 20.0, 116.0, b.w - 20.0, 84.0);
+    let mid = match side {
+        Side::Left => r(b.x + 20.0, 116.0, b.w - 20.0, 84.0),
+        Side::Right => r(b.x, 116.0, b.w - 20.0, 84.0),
+        Side::None => r(b.x, 116.0, b.w, 84.0),
+    };
+    // The buttons below keep clear of the round one.
+    let foot = match side {
+        Side::Left => b.x + 35.0,
+        Side::Right => b.x + 28.0,
+        Side::None => b.cx() - 137.0,
+    };
     if let Some((end, total)) = cx.v.timer {
         let left = (end - cx.ui.now).max(0.0);
         cx.ui.g.text(&clock(left.ceil()), mid, big, hex(0xFFB340), Al::C);
-        let t = r(430.0, 212.0, 260.0, 7.0);
+        let t = r(foot + 12.0, 212.0, 260.0, 7.0);
         cx.ui.g.rect(t, 3.5, FG.a(0.13));
         cx.ui.g.rect(r(t.x, t.y, (t.w * (left / total) as f32).max(7.0), 7.0), 3.5, hex(0xFFB340));
-        if cx.ui.pill(("tplus", 0), r(420.0, 262.0, 130.0, 48.0), "+1 min", false, T21) {
+        if cx.ui.pill(("tplus", 0), r(foot + 2.0, 262.0, 130.0, 48.0), "+1 min", false, T21) {
             cx.v.timer = Some((end + 60.0, total + 60.0));
         }
-        if cx.ui.pill(("tstop", 0), r(564.0, 262.0, 130.0, 48.0), "Stop", true, T21) {
+        if cx.ui.pill(("tstop", 0), r(foot + 146.0, 262.0, 130.0, 48.0), "Stop", true, T21) {
             cx.v.timer = None;
         }
         return;
@@ -405,7 +424,7 @@ fn timer(cx: &mut Cx) {
         cx.ui.g.text("0:00", mid, big, DIM, Al::C);
     }
     for (i, m) in [1, 5, 10, 15, 25, 60].into_iter().enumerate() {
-        let q = r(418.0 + 94.0 * (i % 3) as f32, 218.0 + 54.0 * (i / 3) as f32, 86.0, 44.0);
+        let q = r(foot + 94.0 * (i % 3) as f32, 218.0 + 54.0 * (i / 3) as f32, 86.0, 44.0);
         if cx.ui.pill(("tset", i), q, &format!("{m} min"), false, T20) {
             let s = m as f64 * 60.0;
             cx.v.timer = Some((cx.ui.now + s, s));

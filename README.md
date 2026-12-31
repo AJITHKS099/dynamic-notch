@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.6.0** · 64-bit Windows 10 and 11 · one 3 MB setup file
+**Version 1.8.0** · 64-bit Windows 10 and 11 · one 4 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -13,11 +13,12 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 | Music | What is playing in any app, with controls, seek bar, visualizer and synced lyrics |
 | Web | Your favourite sites, one click away in your own browser |
 | AI agents | Claude Code, Codex and Antigravity tasks: which need you, which are working, which are done. The closed notch says when one finishes or needs your input |
-| Shelf | Park files by dropping them or with Browse, drag them out again, send them to a phone or receive from one by QR code |
+| Shelf | Park files by dropping them or with Browse, drag them out again, send them to a phone or receive from one by QR code, or send them to another PC on the same network |
 | Microphone and camera | White when apps may use them, green while one does, red when muted or blocked |
 | Clipboard | History of text, links, pictures and files, plus saved snippets |
 | Widgets | Clock over a lake lit by the real sun and moon, to-do, weather, battery, PC stats, timer and reminders |
 | Weather | An open plain at the city's own time of day, with animals to match: a camel looking for water from 33°, rabbits, sheep, cows, frogs in the rain, a turtle in a storm, penguins in snow, deer in fog, a fox on clear nights |
+| Scenes | A racing car, a spinning tire, a rocket, a train, a paper plane, a basketball, fish, a campfire or a heartbeat beside the clock |
 | Festive scenes | Small scenes beside the clock on the festivals of nearly 200 countries. The country follows your weather city, or pick one in Settings |
 | Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, black and white screen and power mode |
 | Launcher | Screenshot, snip, record and your own app buttons |
@@ -49,9 +50,14 @@ It updates itself: once a day it looks for a new version, and installs it while 
 - **Fans:** the PC stats page can switch the fan mode where the PC offers a way: Acer Predator and Nitro, ASUS, Lenovo Legion, HP Omen and Victus, or the PredatorRS service. Windows may ask for permission at each change. Only the PredatorRS way has been tried on a real PC so far. Other PCs do not show the switch. It is experimental and may not work on every laptop.
 - **Drag onto a website or app:** pull a file from the shelf, or copied files and pictures from the clipboard tab, and drop them where they should go. The notch closes by itself on the way. A copied picture is written to the temporary folder as a PNG for this, and removed after an hour.
 - **Zip:** the box button on the shelf packs everything there into one ZIP file in Downloads.
-- **Over a web browser** the notch comes off the screen's edge and becomes a floating island. It opens the same way as everywhere else.
+- **Over a web browser** the slit is a notch while nothing is behind it. When a tab gets there, it comes off the screen's edge and becomes a floating island, so that the tabs stay in sight. Settings can keep it an island.
+- **Customize:** the settings card has a second page for how the notch looks and moves: colours, see-through, roundness, sizes, speed, how soon it opens and closes, and what the closed notch shows. The clock, battery level, camera icon, microphone icon and decoration can each be switched off. "Reset the look" puts it all back.
+- **Widgets:** in Customize, click a panel to hide or show it and drag it to another place. The others move up and grow to fill the gap.
+- **It opens where you left it**, also after a restart. Settings can switch that off.
+- **Files between PCs:** press PCs on the shelf and turn it on, on both computers. They have to be on the same Wi-Fi, router or Ethernet hub; no router or internet is needed. Click a computer to send it the files on your shelf. Whoever gets them is asked first, every time.
+- **Lyrics in other languages:** Hindi, Tamil, Telugu, Bengali and other Indian songs are shown in English letters, as they sound, not translated. Malayalam stays in Malayalam. Settings can show the others in their own letters too. Lines too long for the notch slide along with the song.
 - **Frame rate and moving scenes** are in Settings. Scenes stand still when Windows' animation effects are off or the battery is low, unless you choose "Always move".
-- **Tabs:** in Settings, click a tab to hide or show it and drag it to another place.
+- **Tabs:** in Customize, click a tab to hide or show it and drag it to another place.
 - **Messages from other apps** can slide out of the closed notch, such as "Anna sent you a message on WhatsApp". The notch asks once whether you want this, and Settings can change it: chats only, only the app's name, or the full message. Click one to open its app, right-click to put it away.
 - **What a yes changes in Windows:** apps can only pass messages on while Windows' notifications are on. If yours are off, the notch switches them on together with Do Not Disturb, so Windows' own banners stay away. If yours are on already, nothing in Windows changes. Switching this off in Settings, or removing the app, puts Windows back.
 - **The bell** at the top right of the open notch silences messages and agent news.
@@ -67,6 +73,8 @@ There is no account and no tracking. Chat messages and the state of your coding 
 - **Weather:** the city you type and its coordinates go to [Open-Meteo](https://open-meteo.com). Nothing is sent until you enter one.
 - **Updates:** once a day the app asks GitHub which version is the newest. Nothing about you or your PC is in that request. A new version is downloaded from there, checked against GitHub's checksum and installed after two minutes without mouse or keyboard, never during a fullscreen app, a timer or a transfer. With "Automatic updates" off in Settings, it neither looks nor installs by itself.
 - **Wi-Fi passwords:** what you type goes to Windows, which keeps it with your other networks. The app does not store it.
+- **Files between PCs:** off until you turn it on. Then other computers on your network can see this PC's name. Files go straight from one to the other, unencrypted, so use it on networks you trust. Addresses from the internet are refused.
+- **The look behind the slit:** over a browser, the app looks at the small strip of screen around the slit about twice a second, to see whether a tab is there. It is forgotten at once, never stored or sent.
 - **Phone sharing:** stays on your own network, on a random address that works only while sharing is on. It is plain HTTP, so use it on networks you trust.
 
 **The problem log** takes no personal information, is not sent to third-party companies, and is only used to improve the product. It is kept only if you say yes when the notch asks, the first time you open it. Until then, and after a no, nothing is written. It holds errors and where a crash happened, slow moments, which tabs and features were used, the app and Windows version, and the screen, memory and graphics chip. It never holds names, files, songs, sites, networks, places or messages: the code can only write fixed words and numbers, plus that one line about the PC. It is a plain text file in `%USERPROFILE%\.dynamic-island\log`, at most about 256 KB, and the app never sends it. To share it, use Settings > Problem log > Show the file. Switching it off deletes it.
