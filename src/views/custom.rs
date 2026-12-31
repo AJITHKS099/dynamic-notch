@@ -5,7 +5,9 @@ use super::*;
 use crate::store::Look;
 
 /// The scenes that belong to no day, and the festive ones, by their place in the stored list.
-const DAILY: [usize; 11] = [27, 28, 18, 19, 20, 21, 22, 23, 24, 25, 26];
+const DAILY: [usize; 10] = [28, 18, 19, 20, 21, 22, 23, 24, 25, 26];
+/// Two against each other, each a story of more than two minutes.
+const RIVALS: [usize; 8] = [27, 31, 32, 33, 34, 35, 36, 37];
 const FESTIVE: [usize; 20] = [0, 1, 2, 3, 4, 5, 6, 29, 30, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 fn head(cx: &mut Cx, view: R, y: &mut f32, s: &str) {
@@ -163,6 +165,9 @@ pub fn page(cx: &mut Cx, view: R, y: &mut f32) {
     if let Some(i) = row(cx, view, y, 57, "For every day", "Shows this scene all the time.", &DAILY.map(|i| SCENE_NAMES[i]), at(&DAILY)) {
         (cx.c.decor, cx.c.look.middle) = (DAILY[i] + 2, 0);
     }
+    if let Some(i) = row(cx, view, y, 58, "Rivalries", "Two against each other, in stories of over two minutes.", &RIVALS.map(|i| SCENE_NAMES[i]), at(&RIVALS)) {
+        (cx.c.decor, cx.c.look.middle) = (RIVALS[i] + 2, 0);
+    }
     if let Some(i) = row(cx, view, y, 9, "Festive, every day", "Keeps one of the festive scenes on.", &FESTIVE.map(|i| SCENE_NAMES[i]), at(&FESTIVE)) {
         (cx.c.decor, cx.c.look.middle) = (FESTIVE[i] + 2, 0);
     }
@@ -236,7 +241,7 @@ mod tests {
         assert_eq!(c, Config { city: "Kochi".into(), lyrics: 2, ..Default::default() });
         assert_eq!(SIZE_ORDER.len(), SIZES.len());
         // Every scene can be picked, and only once.
-        let mut all: Vec<_> = DAILY.into_iter().chain(FESTIVE).collect();
+        let mut all: Vec<_> = DAILY.into_iter().chain(RIVALS).chain(FESTIVE).collect();
         all.sort();
         assert!(all.into_iter().eq(0..SCENE_NAMES.len()));
     }

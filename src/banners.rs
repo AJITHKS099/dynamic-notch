@@ -121,6 +121,15 @@ fn hold(f: &Focus, on: bool) -> bool {
     }
     false
 }
+/// Something may have ended Do Not Disturb since: then every message would come twice, from Windows and from here.
+/// Only where this app was allowed to switch it on.
+pub fn keep((_, disturb): Changed) -> bool {
+    if !disturb || off() {
+        return false;
+    }
+    com();
+    Focus::load().is_some_and(|f| f.read() == Some(false) && hold(&f, true))
+}
 /// Undoes that, except what the person has changed since.
 pub fn put_back((notifications, disturb): Changed) {
     if notifications && !off() {
@@ -135,6 +144,20 @@ pub fn put_back((notifications, disturb): Changed) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "switches Do Not Disturb off and on"]
+    fn live_it_is_kept() {
+        com();
+        let f = Focus::load().unwrap();
+        let before = f.read();
+        assert!(!off() && hold(&f, false));
+        assert!(!keep((true, false)) && f.read() == Some(false), "never without a yes");
+        assert!(keep((true, true)) && f.read() == Some(true));
+        assert!(!keep((true, true)), "nothing left to do");
+        println!("before {before:?}, now {:?}", f.read());
+        assert!(hold(&f, before == Some(true)));
+    }
 
     #[test]
     #[ignore = "switches Windows' notifications off and on again"]

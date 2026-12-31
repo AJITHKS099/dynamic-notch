@@ -197,6 +197,9 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<Say>) {
                 mode = match m {
                     Say::Start(m, c) => {
                         changed = c;
+                        if m == CHATS && crate::banners::keep(c) {
+                            crate::log::count("do not disturb set again", 1);
+                        }
                         m
                     }
                     Say::Choose(m) => {

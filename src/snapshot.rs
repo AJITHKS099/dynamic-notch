@@ -428,7 +428,7 @@ fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()
     for i in 27..crate::views::SCENE_NAMES.len() {
         app.cfg.decor = i + 2;
         // The duel is a long story, the others are short.
-        let (n, step) = if i == 27 { (72, 2.0) } else { (16, 0.63) };
+        let (n, step) = if i == 27 || i > 30 { (72, 2.0) } else { (16, 0.63) };
         for k in 0..n {
             app.ui.now = 720.0 + k as f64 * step;
             shot(app, &format!("n-scene-{}-{k}", crate::views::SCENE_NAMES[i]))?;

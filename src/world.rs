@@ -43,11 +43,19 @@ pub enum Scene {
     // Kerala's own.
     Onam,
     Vishu,
+    // Great rivalries.
+    Curses,
+    Football,
+    Racers,
+    Ninjas,
+    Sabers,
+    Tennis,
+    Boxing,
 }
 use Scene::*;
 /// The order is stored in people's settings: add new ones at the end.
-pub const SCENES: [Scene; 31] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat, Duel, Dragon, Onam, Vishu];
-pub const SCENE_NAMES: [&str; 31] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat", "Goku vs Saitama", "Dragon", "Onam", "Vishu"];
+pub const SCENES: [Scene; 38] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat, Duel, Dragon, Onam, Vishu, Curses, Football, Racers, Ninjas, Sabers, Tennis, Boxing];
+pub const SCENE_NAMES: [&str; 38] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat", "Goku vs Saitama", "Dragon", "Onam", "Vishu", "Sukuna vs Gojo", "Ronaldo vs Messi", "Senna vs Prost", "Naruto vs Sasuke", "Luke vs Vader", "Federer vs Nadal", "Ali vs Frazier"];
 
 /// Code, name, national days (month and day), colours and customs.
 /// Colours: R red, W white, B blue, G green, Y yellow, O orange, K black, L light blue, M maroon. "/" sets them side by side.

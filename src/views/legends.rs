@@ -1,43 +1,44 @@
 //! Bigger little stories: a duel, a dragon, and Kerala's two festivals. Pure functions of time like the others.
 
 use super::festive::oval;
+use super::rivals::{effects, play, Beat, World, M};
 use super::season::{edge, halo, rnd, spread};
 use super::*;
 use crate::anim::smooth;
 use std::f32::consts::{PI, TAU};
 
-type P = (f32, f32);
-fn mid(a: P, b: P, p: f32) -> P {
+pub type P = (f32, f32);
+pub fn mid(a: P, b: P, p: f32) -> P {
     (a.0 + (b.0 - a.0) * p, a.1 + (b.1 - a.1) * p)
 }
 /// Rises from 0 to 1 between `a` and `b`, and falls again between `c` and `d`.
-fn hill(p: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
+pub fn hill(p: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
     smooth(a, b, p) * (1.0 - smooth(c, d, p))
 }
 
 /// How a fighter stands. Everything is measured from the point between the feet, facing right.
 #[derive(Clone, Copy)]
-struct Stance {
-    at: P,
+pub struct Stance {
+    pub at: P,
     /// 1 looks right, -1 left.
-    way: f32,
-    lean: f32,
+    pub way: f32,
+    pub lean: f32,
     /// The front hand, then the back one.
-    hands: [P; 2],
-    legs: f32,
+    pub hands: [P; 2],
+    pub legs: f32,
     /// How far the front leg is stretched out in a kick.
-    kick: f32,
+    pub kick: f32,
     /// Turned about the hips, for tumbling.
-    turn: f32,
+    pub turn: f32,
     /// Squeezed to a line while he comes or goes in an instant.
-    thin: f32,
-    fade: f32,
+    pub thin: f32,
+    pub fade: f32,
 }
 impl Stance {
-    fn new(x: f32, base: f32, way: f32, lean: f32, hands: [P; 2], legs: f32) -> Stance {
+    pub fn new(x: f32, base: f32, way: f32, lean: f32, hands: [P; 2], legs: f32) -> Stance {
         Stance { at: (x, base), way, lean, hands, legs, kick: 0.0, turn: 0.0, thin: 1.0, fade: 1.0 }
     }
-    fn pt(&self, u: f32, v: f32) -> P {
+    pub fn pt(&self, u: f32, v: f32) -> P {
         let (mut u, mut v) = (u - v * self.lean, v);
         if self.turn != 0.0 {
             let (s, c) = self.turn.sin_cos();
@@ -45,30 +46,30 @@ impl Stance {
         }
         (self.at.0 + self.way * u * self.thin, self.at.1 + v)
     }
-    fn c(&self, c: Col) -> Col {
+    pub fn c(&self, c: Col) -> Col {
         c.a(c.3 * self.fade)
     }
     /// Moves the hands toward a pose.
-    fn pose(&mut self, to: [P; 2], w: f32) {
+    pub fn pose(&mut self, to: [P; 2], w: f32) {
         self.hands = [0, 1].map(|i| mid(self.hands[i], to[i], w));
     }
     /// Walks, runs or slides to a place between two moments.
-    fn go(&mut self, p: f32, a: f32, b: f32, x: f32) {
+    pub fn go(&mut self, p: f32, a: f32, b: f32, x: f32) {
         self.at.0 += (x - self.at.0) * smooth(a, b, p);
         let w = hill(p, a, a + 0.25, b - 0.25, b);
         self.legs += ((p * 9.0).sin() * 5.0 - self.legs) * w;
     }
-    fn limb(&self, g: &Gfx, from: P, bend: P, to: P, w: f32, c: Col) {
+    pub fn limb(&self, g: &Gfx, from: P, bend: P, to: P, w: f32, c: Col) {
         g.line(&[self.pt(from.0, from.1), self.pt(bend.0, bend.1), self.pt(to.0, to.1)], w * (0.4 + 0.6 * self.thin), self.c(c));
     }
-    fn arm(&self, g: &Gfx, i: usize, sleeve: Col, skin: Col, fist: f32) {
+    pub fn arm(&self, g: &Gfx, i: usize, sleeve: Col, skin: Col, fist: f32) {
         let (from, to) = ((if i == 0 { 3.5 } else { -3.5 }, -27.5), self.hands[i]);
         let m = mid(from, to, 0.5);
         self.limb(g, from, (m.0 - 1.0, m.1 + 2.4), to, 3.6, sleeve);
         let h = self.pt(to.0, to.1);
         g.circle(h.0, h.1, fist, self.c(skin));
     }
-    fn body(&self, g: &Gfx, suit: Col, boots: Col, belt: Col) {
+    pub fn body(&self, g: &Gfx, suit: Col, boots: Col, belt: Col) {
         for m in [-1.0, 1.0] {
             let k = if m > 0.0 { self.kick } else { 0.0 };
             let foot = mid((m * self.legs, -1.8), (14.0, -21.0), k);
@@ -83,7 +84,7 @@ impl Stance {
 }
 
 const SKIN: Col = hex(0xF3C79B);
-const SKY: Col = hex(0x5CC8FF);
+pub const SKY: Col = hex(0x5CC8FF);
 
 /// `gold` and `blue` are his two stronger forms.
 fn goku(g: &Gfx, him: &Stance, gold: f32, blue: f32) {
@@ -135,7 +136,7 @@ fn saitama(g: &Gfx, he: &Stance, t: f32, blow: f32, big: f32) {
 }
 
 /// Tongues of light around him, and pebbles rising from the ground.
-fn aura(g: &Gfx, b: R, t: f32, at: P, power: f32, c: Col) {
+pub fn aura(g: &Gfx, b: R, t: f32, at: P, power: f32, c: Col) {
     if power < 0.01 {
         return;
     }
@@ -154,7 +155,7 @@ fn aura(g: &Gfx, b: R, t: f32, at: P, power: f32, c: Col) {
     }
 }
 /// A blow: a star that bursts. `f` runs from 0 to 1.
-fn burst(g: &Gfx, (x, y): P, f: f32, big: f32, c: Col) {
+pub fn burst(g: &Gfx, (x, y): P, f: f32, big: f32, c: Col) {
     if f <= 0.0 || f >= 1.0 {
         return;
     }
@@ -173,7 +174,7 @@ fn blows(g: &Gfx, t: f32, (x, y): P, a: f32) {
     }
 }
 /// The streaks left where someone came or went in an instant.
-fn blink(g: &Gfx, (x, y): P, a: f32) {
+pub fn blink(g: &Gfx, (x, y): P, a: f32) {
     if a < 0.02 {
         return;
     }
@@ -184,7 +185,7 @@ fn blink(g: &Gfx, (x, y): P, a: f32) {
     }
 }
 /// A bowl of noodles, held out in front.
-fn noodles(g: &Gfx, (x, y): P, t: f32, a: f32) {
+pub fn noodles(g: &Gfx, (x, y): P, t: f32, a: f32) {
     if a < 0.02 {
         return;
     }
@@ -198,8 +199,13 @@ fn noodles(g: &Gfx, (x, y): P, t: f32, a: f32) {
     g.line(&[(x - 4.4, y + 0.6), (x + 4.4, y + 0.6)], 1.0, hex(0xE5392F).a(a));
 }
 
+/// Three bouts of single moves within the duel. Each ends where it began.
+const FIRST: &[Beat] = &[(1.7, 0, M::Jabs), (1.5, 0, M::Kick), (1.6, 0, M::Sweep), (1.6, 0, M::Spin), (1.5, 0, M::Flip), (1.8, 0, M::Slam), (1.3, 0, M::Part)];
+const SECOND: &[Beat] = &[(1.5, 0, M::Upper), (1.7, 0, M::Catch), (1.4, 0, M::Part)];
+const THIRD: &[Beat] = &[(1.8, 0, M::Head), (1.9, 0, M::Hammer), (1.8, 0, M::Smash), (1.5, 0, M::Part)];
+
 /// Goku against Saitama, from hello to noodles, in thirteen acts. Lasts `ROUND` seconds, which has to divide the clock's two hours.
-const ROUND: f32 = 144.0;
+pub const ROUND: f32 = 144.0;
 pub fn duel(g: &Gfx, b: R, t: f32) {
     let base = b.y + b.h - 9.0;
     let p = t % ROUND;
@@ -210,7 +216,7 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
     let gold = hill(p, 12.8, 13.6, 68.5, 69.5);
     let blue = hill(p, 68.5, 69.5, 122.6, 124.0);
     // How brightly the aura burns: most while he gathers strength.
-    let power = gold.max(blue) * (0.75 + 0.5 * hill(p, 12.5, 13.5, 15.5, 16.2) + 0.55 * hill(p, 66.5, 69.5, 75.0, 76.5) + 0.3 * hill(p, 91.0, 92.0, 99.0, 100.0));
+    let power = gold.max(blue) * (0.75 + 0.5 * hill(p, 12.5, 13.5, 15.5, 16.2) + 0.55 * hill(p, 66.5, 69.5, 72.0, 73.0) + 0.3 * hill(p, 91.0, 92.0, 99.0, 100.0));
 
     let breath = (t * 2.2).sin() * 0.4;
     let mut him = Stance::new(left, base, 1.0, 0.10, [(8.5, -22.0 + breath), (3.0, -18.5 + breath)], 5.5);
@@ -222,6 +228,7 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
     let clench = [(8.5, -16.0), (-8.5, -16.0)];
     let one = [(14.0, -26.0), (-6.0, -20.0)];
     let head = [(2.0, -41.0), (-5.0, -14.5)];
+    let mut spar: Option<World> = None;
 
     match p {
         // 1. Goku appears out of nothing, Saitama comes back from the shops.
@@ -247,20 +254,14 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
             him.at.0 += (t * 47.0).sin() * 0.6 * w;
             blow += 0.6 * smooth(12.8, 13.4, p) * w;
         }
-        // 3. Two rushes, with fists and then with feet.
+        // 3. Everything he has learned, one thing after the other. Saitama scratches his head.
         p if p < 27.0 => {
-            let (n1, n2) = (hill(p, 16.4, 16.8, 20.4, 20.9), hill(p, 22.6, 23.0, 26.0, 26.5));
-            let n = n1.max(n2);
-            him.at.0 += n * (right - left - 30.0);
-            him.lean += 0.2 * n;
-            him.pose(fists, n1);
-            him.pose(guard, n2);
-            him.kick = n2 * (t * 11.0).sin().max(0.0);
-            him.at.1 -= n2 * (t * 5.5).sin().abs() * 3.0;
-            he.at.0 += n * (t * 19.0).sin() * 2.6;
-            he.lean += n * 0.12 * (t * 19.0).cos();
+            let w = play(b, p - 16.0, t, 27.0, Some(1), true, FIRST, |_, _, _, _| {}).w;
+            him = w.s[0];
+            he.way = w.s[1].way;
             he.pose(head, hill(p, 21.0, 21.4, 22.2, 22.6));
-            blow += 0.4 * n;
+            blow += 0.4 * hill(p, 16.2, 16.6, 25.0, 26.0);
+            spar = Some(w);
         }
         // 4. He is here, there and behind, and still hits nothing.
         p if p < 37.0 => {
@@ -347,20 +348,34 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
             }
             he.go(p, 62.6, 64.6, right);
         }
-        // 8. Goku finds a stronger form.
+        // 8. Goku finds a stronger form, and tries it out.
+        p if p >= 72.4 && p < 77.0 => {
+            let w = play(b, p - 72.4, t, 27.0, Some(1), true, SECOND, |_, _, _, _| {}).w;
+            him = w.s[0];
+            blow += 0.5;
+            spar = Some(w);
+        }
         p if p < 77.0 => {
-            let w = hill(p, 66.2, 66.8, 75.8, 76.6);
+            let w = hill(p, 66.2, 66.8, 71.6, 72.3);
             him.pose(clench, w);
             him.legs += 4.0 * w;
             him.lean -= 0.12 * w;
             him.at.0 += (t * 47.0).sin() * (0.4 + 0.7 * smooth(66.5, 69.0, p)) * w;
-            he.pose([(5.0, -37.0), (-5.0, -14.5)], hill(p, 69.0, 69.6, 72.5, 73.0));
+            he.pose([(5.0, -37.0), (-5.0, -14.5)], hill(p, 69.0, 69.6, 71.4, 72.0));
             blow += w * (0.3 + 0.7 * smooth(68.0, 69.5, p));
         }
-        // 9. Saitama hops from side to side, too fast to see.
+        // 9. Saitama hops from side to side, too fast to see. Then he stands still again, and it is no use either.
+        p if (83.0..90.0).contains(&p) => {
+            let w = play(b, p - 83.0, t, 27.0, Some(1), true, THIRD, |_, _, _, _| {}).w;
+            him = w.s[0];
+            he.way = w.s[1].way;
+            he.pose([(3.6, -33.6), (-5.0, -14.5)], hill(p, 85.4, 85.8, 87.2, 87.6));
+            blow += 0.5;
+            spar = Some(w);
+        }
         p if p < 90.0 => {
-            let n = hill(p, 77.4, 77.9, 88.4, 89.0);
-            let w = hill(p, 78.6, 79.4, 87.4, 88.4);
+            let n = hill(p, 77.2, 77.6, 82.2, 82.8);
+            let w = hill(p, 77.6, 78.2, 81.6, 82.4);
             let hop = |t: f32| right - 14.0 + (t * 9.0).sin() * 15.0;
             him.at.0 += n * (right - left - 52.0);
             him.pose(fists, n);
@@ -465,11 +480,13 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
     goku(g, &him, gold, blue);
     saitama(g, &he, t, blow.min(1.0), big);
 
+    if let Some(w) = &spar {
+        effects(g, w, hex(0xFFF2C0));
+    }
     // What flies, flashes and smokes, act by act.
     let chest = |s: &Stance| s.pt(3.0, -25.0);
     match p {
         p if p < 8.0 => blink(g, (left, base), hill(p, 0.6, 0.95, 1.1, 1.6)),
-        p if p < 27.0 => blows(g, t, chest(&he), hill(p, 16.6, 16.9, 20.3, 20.6).max(hill(p, 22.8, 23.1, 25.9, 26.2))),
         p if p < 37.0 => {
             blink(g, (left, base), hill(p, 27.8, 28.0, 28.1, 28.4).max(hill(p, 35.2, 35.5, 35.7, 36.1)));
             let q = (p - 28.2) / 1.2;
@@ -519,7 +536,7 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
         }
         p if p < 77.0 => {
             // Lightning runs over him.
-            let w = hill(p, 68.6, 69.2, 75.0, 76.0);
+            let w = hill(p, 68.6, 69.2, 71.6, 72.4);
             for i in 0..3 {
                 let n = (t * 9.0) as i32 + i * 31;
                 if w > 0.1 && rnd(i, n) > 0.35 {
@@ -533,7 +550,7 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
                 g.ring(him.at.0, base - 20.0, 8.0 + 80.0 * f, 2.0, SKY.a(0.7 * (1.0 - f)));
             }
         }
-        p if p < 90.0 => blows(g, t, (him.at.0 + 17.0, base - 25.0), hill(p, 77.8, 78.2, 88.2, 88.5)),
+        p if p < 90.0 => blows(g, t, (him.at.0 + 17.0, base - 25.0), hill(p, 77.4, 77.8, 82.0, 82.4)),
         p if p < 104.0 => wave(g, &him, &he, t, p - 90.0),
         p if p < 116.0 => {
             let above = (left + 3.0, b.y + 11.0);
@@ -598,6 +615,14 @@ pub fn duel(g: &Gfx, b: R, t: f32) {
             for s in [&him, &he] {
                 let at = s.pt(9.0, -23.5);
                 noodles(g, at, t, a);
+            }
+            // One of them is hungry: the empty bowls pile up beside him.
+            for i in 0..9 {
+                let c = 131.5 + 0.75 * i as f32;
+                let a = smooth(c, c + 0.25, p) * (1.0 - smooth(140.2, 140.8, p));
+                let (x, y) = (cx - 36.0 + 1.3 * (i as f32 * 2.3).sin(), base - 3.4 * i as f32 - 9.0 * (1.0 - smooth(c, c + 0.25, p)));
+                g.fill_poly(&[(x - 5.0, y - 4.0), (x + 5.0, y - 4.0), (x + 3.0, y), (x - 3.0, y)], hex(0xF4F4F6).a(a));
+                g.line(&[(x - 4.4, y - 2.8), (x + 4.4, y - 2.8)], 0.9, hex(0xE5392F).a(a));
             }
             burst(g, (cx, base - 26.5), done(139.5, 140.2), 1.3, hex(0xFFF2C0));
             blink(g, him.at, hill(p, 142.0, 142.3, 142.5, 143.0));

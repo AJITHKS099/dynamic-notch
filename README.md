@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.8.3** · 64-bit Windows 10 and 11 · one 4 MB setup file
+**Version 1.8.4** · 64-bit Windows 10 and 11 · one 4 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -18,7 +18,8 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 | Clipboard | History of text, links, pictures and files, plus saved snippets |
 | Widgets | Clock over a lake lit by the real sun and moon, to-do, weather, battery, PC stats, timer and reminders |
 | Weather | An open plain at the city's own time of day, with animals to match: a camel looking for water from 33°, rabbits, sheep, cows, frogs in the rain, a turtle in a storm, penguins in snow, deer in fog, a fox on clear nights |
-| Scenes | A racing car, a spinning tire, a rocket, a train, a paper plane, a basketball, fish, a campfire, a heartbeat, Goku against Saitama or a fire-breathing dragon beside the clock |
+| Scenes | A racing car, a spinning tire, a rocket, a train, a paper plane, a basketball, fish, a campfire, a heartbeat or a fire-breathing dragon beside the clock |
+| Rivalries | Little films of over two minutes beside the clock: Goku vs Saitama, Sukuna vs Gojo, Naruto vs Sasuke, Luke vs Vader, Ronaldo vs Messi, Senna vs Prost, Federer vs Nadal and Ali vs Frazier. Fan-made drawings; the names belong to their owners |
 | Festive scenes | Small scenes beside the clock on the festivals of nearly 200 countries, Onam and Vishu among them. The country follows your weather city, or pick one in Settings |
 | Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, mobile hotspot, black and white screen and power mode |
 | Launcher | Screenshot, snip, record and your own app buttons |
@@ -121,7 +122,7 @@ cargo test              # tests
 - **Settings > Report a problem** opens a GitHub form with the app and Windows version filled in. Nothing is sent until you post it.
 - Night light is the notch's own, separate from the one in Windows. Scroll over its tile to change the warmth.
 - The hotspot is the one in Windows, with the name and password set there. It needs an internet connection to share.
-- Focus switches Windows' Do Not Disturb. It has no public interface, so a future Windows update could break it.
+- Focus switches Windows' Do Not Disturb. With "Chats only" notifications that stays on, so that Windows does not show each message a second time; Focus then quiets the notch instead. It has no public interface, so a future Windows update could break it.
 - Battery, Balanced and Performance switch the power plans in Control Panel. If a PC has no plan for one of them, a copy of Windows' own is added.
 - Brightness of a separate monitor needs DDC/CI, which most have but some keep switched off in their menu.
 

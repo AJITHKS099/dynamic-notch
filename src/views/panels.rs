@@ -236,11 +236,15 @@ fn tiles(cx: &mut Cx) {
     let (dev, full) = dev_words(sys.bluetooth, &cx.s.linked);
     // Windows counts five bars, the sign has four parts.
     let bars = sys.net.as_ref().filter(|_| sys.wifi == Some(true)).map(|n| (n.1.min(5) * 4).div_ceil(5));
+    // Where the notch shows the messages itself, Do Not Disturb has to stay on, or Windows would show them too.
+    // Focus then quiets the notch, like the bell.
+    let ours = cx.c.notices == crate::notify::CHATS && cx.c.banners.1;
+    let focus = if ours { Some(cx.c.quiet) } else { sys.focus };
     let tiles: [(&'static str, String, String, Col, bool); 6] = [
         (icons::WIFI, net, joined, BLUE, sys.wifi == Some(true)),
         (icons::BLUETOOTH, dev, full, BLUE, sys.bluetooth == Some(true)),
         (icons::MOON, "Night light".into(), night, hex(0xFF9A3C), cx.c.night),
-        (icons::BELL_OFF, "Focus".into(), sys.focus.map_or("Not found", |f| if f { "On" } else { "Off" }).into(), hex(0x8E7BFF), sys.focus == Some(true)),
+        (icons::BELL_OFF, "Focus".into(), focus.map_or("Not found", |f| if f { "On" } else { "Off" }).into(), hex(0x8E7BFF), focus == Some(true)),
         (icons::HOTSPOT, "Hotspot".into(), spot_words(sys.hotspot), hex(0x34C759), matches!(sys.hotspot, Some(Hotspot::On(_)))),
         (icons::CONTRAST, "B&W screen".into(), onoff(Some(cx.c.mono)), hex(0x9A9AA2), cx.c.mono),
     ];
@@ -287,7 +291,10 @@ fn tiles(cx: &mut Cx) {
                     let _ = cx.cmd.night.send(look(cx));
                 }
                 3 => {
-                    if let Some(f) = sys.focus {
+                    if ours {
+                        cx.c.quiet = !cx.c.quiet;
+                        crate::log::used("switched Focus");
+                    } else if let Some(f) = sys.focus {
                         let _ = cx.cmd.sys.send(SysCmd::Focus(!f));
                         crate::log::used("switched Focus");
                         cx.s.sys.focus = Some(!f);

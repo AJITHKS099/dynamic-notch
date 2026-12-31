@@ -3,7 +3,8 @@
 
 use super::everyday::*;
 use super::festive::*;
-use super::legends::*;
+use super::legends::{dragon, duel, onam, vishu};
+use super::{sports, tales};
 use super::*;
 use crate::anim::smooth;
 use crate::world::{Fest, Scene, Scene::*, SCENES};
@@ -46,7 +47,7 @@ pub fn season(cx: &mut Cx, b: R) {
     let still = still(cx).is_some();
     let t = if still { 5.2 } else { (cx.ui.now % 7200.0) as f32 };
     if !still {
-        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins | Race | Tire | Rocket | Ball | Heartbeat | Duel | Dragon) { 1.0 / 41.0 } else { 1.0 / 33.0 };
+        cx.ui.calm = if matches!(s, Fireworks | Holi | Water | Confetti | Pumpkins | Race | Tire | Rocket | Ball | Heartbeat | Duel | Dragon | Curses | Football | Racers | Ninjas | Sabers | Tennis | Boxing) { 1.0 / 41.0 } else { 1.0 / 33.0 };
     }
     // On a see-through notch nothing can be painted over, so there the whole frame is drawn again.
     let solid = !cx.ui.g.glass;
@@ -90,6 +91,13 @@ pub fn season(cx: &mut Cx, b: R) {
         Dragon => dragon(g, b, t),
         Onam => onam(g, b, t),
         Vishu => vishu(g, b, t),
+        Curses => tales::curses(g, b, t),
+        Ninjas => tales::ninjas(g, b, t),
+        Sabers => tales::sabers(g, b, t),
+        Football => sports::football(g, b, t),
+        Racers => sports::racers(g, b, t),
+        Tennis => sports::tennis(g, b, t),
+        Boxing => sports::boxing(g, b, t),
     }
     g.unclip();
 }
