@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.8.1** · 64-bit Windows 10 and 11 · one 4 MB setup file
+**Version 1.8.2** · 64-bit Windows 10 and 11 · one 4 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -20,7 +20,7 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 | Weather | An open plain at the city's own time of day, with animals to match: a camel looking for water from 33°, rabbits, sheep, cows, frogs in the rain, a turtle in a storm, penguins in snow, deer in fog, a fox on clear nights |
 | Scenes | A racing car, a spinning tire, a rocket, a train, a paper plane, a basketball, fish, a campfire or a heartbeat beside the clock |
 | Festive scenes | Small scenes beside the clock on the festivals of nearly 200 countries. The country follows your weather city, or pick one in Settings |
-| Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, black and white screen and power mode |
+| Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, mobile hotspot, black and white screen and power mode |
 | Launcher | Screenshot, snip, record and your own app buttons |
 | Volume and brightness | The closed notch shows the level while you change it, even from the slit. Windows' own display stays out of the way meanwhile |
 | Devices | A word when headphones or a Bluetooth device connect or disconnect, with the battery level if known |
@@ -120,6 +120,7 @@ cargo test              # tests
 - **Settings > Dim at night** does this by itself, from sunset or at set hours. It darkens over a minute and ends in the morning. It waits while a fullscreen game or film is on, and your own changes stand until the next evening or morning.
 - **Settings > Report a problem** opens a GitHub form with the app and Windows version filled in. Nothing is sent until you post it.
 - Night light is the notch's own, separate from the one in Windows. Scroll over its tile to change the warmth.
+- The hotspot is the one in Windows, with the name and password set there. It needs an internet connection to share.
 - Focus switches Windows' Do Not Disturb. It has no public interface, so a future Windows update could break it.
 - Battery, Balanced and Performance switch the power plans in Control Panel. If a PC has no plan for one of them, a copy of Windows' own is added.
 - Brightness of a separate monitor needs DDC/CI, which most have but some keep switched off in their menu.

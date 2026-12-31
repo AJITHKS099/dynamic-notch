@@ -50,11 +50,26 @@ pub enum Access {
     InUse,
 }
 
+/// Windows' mobile hotspot.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hotspot {
+    /// With how many devices on it.
+    On(u32),
+    Off,
+    /// Being switched.
+    Busy,
+    /// There is no internet to share.
+    Offline,
+    Failed(&'static str),
+}
+
 #[derive(Default, Clone, PartialEq)]
 pub struct System {
     pub brightness: Option<f32>,
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
+    /// None where the PC has no hotspot.
+    pub hotspot: Option<Hotspot>,
     /// The Wi-Fi network in use, and how strong it is, 0 to 5.
     pub net: Option<(String, u8)>,
     pub battery: Option<(u8, bool)>,
@@ -191,6 +206,7 @@ pub enum SysCmd {
     Camera(bool),
     Wifi(bool),
     Bluetooth(bool),
+    Hotspot(bool),
     Power(usize),
 }
 

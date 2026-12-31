@@ -14,6 +14,7 @@ mod camera;
 mod clipboard;
 mod fans;
 mod gfx;
+mod hotspot;
 mod icons;
 mod install;
 mod log;

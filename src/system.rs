@@ -492,6 +492,7 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
     let focus = Focus::load();
     let films = crate::camera::watch(&hub);
     let mut net: (Option<std::time::Instant>, Option<(String, u8)>) = (None, None);
+    let mut spot = None;
     let (mut mics, mut doors) = (Mics::default(), Doors::default());
     loop {
         let mut next = match rx.recv_timeout(Duration::from_secs(2)) {
@@ -507,6 +508,7 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
             match c {
                 SysCmd::Wifi(on) => set(RadioKind::WiFi, on),
                 SysCmd::Bluetooth(on) => set(RadioKind::Bluetooth, on),
+                SysCmd::Hotspot(on) => crate::hotspot::switch(&hub, on),
                 SysCmd::Camera(on) => {
                     // Waits for the person's answer, so not on this thread.
                     let h = hub.clone();
@@ -532,11 +534,16 @@ pub fn run(hub: Arc<Hub>, rx: Receiver<SysCmd>, bright: std::sync::mpsc::Sender<
         }
         let old = hub.lock().sys.call.clone();
         let shut = doors.look();
-        let mut new = System { brightness: None, wifi: is_on(RadioKind::WiFi), bluetooth: is_on(RadioKind::Bluetooth), net: None, battery: battery(), power: power.read(), focus: focus.as_ref().and_then(|f| f.read()), call: recording(&mut mics, old), mic: Access::Allowed, camera: None, camera_app: None };
+        let mut new = System { brightness: None, wifi: is_on(RadioKind::WiFi), bluetooth: is_on(RadioKind::Bluetooth), hotspot: None, net: None, battery: battery(), power: power.read(), focus: focus.as_ref().and_then(|f| f.read()), call: recording(&mut mics, old), mic: Access::Allowed, camera: None, camera_app: None };
         // Takes some 40 ms, so while the notch is closed it is only kept roughly right.
         if hub.open.load(std::sync::atomic::Ordering::Relaxed) || net.0.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             net = (Some(std::time::Instant::now()), new.wifi.filter(|on| *on).and_then(|_| network()));
         }
+        // Only the tile shows it.
+        if hub.open.load(Relaxed) {
+            spot = crate::hotspot::read();
+        }
+        new.hotspot = spot;
         new.net = net.1.clone().filter(|_| new.wifi == Some(true));
         new.mic = access(shut[0], new.call.is_some());
         new.camera_app = if films.is_ok() { crate::camera::user() } else { user_of("webcam").map(|u| u.0) };

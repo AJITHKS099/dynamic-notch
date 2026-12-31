@@ -144,6 +144,19 @@ fn dev_words(on: Option<bool>, l: &[Linked]) -> (String, String) {
     };
     (d.name.clone(), s)
 }
+/// And for the hotspot: how many devices use it, or what is in the way.
+fn spot_words(s: Option<Hotspot>) -> String {
+    match s {
+        None => "Not found".into(),
+        Some(Hotspot::On(0)) => "On".into(),
+        Some(Hotspot::On(1)) => "1 device".into(),
+        Some(Hotspot::On(n)) => format!("{n} devices"),
+        Some(Hotspot::Off) => "Off".into(),
+        Some(Hotspot::Busy) => "One moment".into(),
+        Some(Hotspot::Offline) => "No internet".into(),
+        Some(Hotspot::Failed(why)) => why.into(),
+    }
+}
 
 fn tiles(cx: &mut Cx) {
     let (sys, au) = (cx.s.sys.clone(), cx.s.audio.clone());
@@ -228,7 +241,7 @@ fn tiles(cx: &mut Cx) {
         (icons::BLUETOOTH, dev, full, BLUE, sys.bluetooth == Some(true)),
         (icons::MOON, "Night light".into(), night, hex(0xFF9A3C), cx.c.night),
         (icons::BELL_OFF, "Focus".into(), sys.focus.map_or("Not found", |f| if f { "On" } else { "Off" }).into(), hex(0x8E7BFF), sys.focus == Some(true)),
-        (if au.muted { icons::VOLUME_OFF } else { icons::VOLUME }, "Mute".into(), if au.muted { "Muted" } else { "Sound on" }.into(), hex(0xFF9F0A), au.muted),
+        (icons::HOTSPOT, "Hotspot".into(), spot_words(sys.hotspot), hex(0x34C759), matches!(sys.hotspot, Some(Hotspot::On(_)))),
         (icons::CONTRAST, "B&W screen".into(), onoff(Some(cx.c.mono)), hex(0x9A9AA2), cx.c.mono),
     ];
     for (i, (icon, a, b2, col, on)) in tiles.into_iter().enumerate() {
@@ -281,7 +294,12 @@ fn tiles(cx: &mut Cx) {
                     }
                 }
                 4 => {
-                    let _ = cx.cmd.audio.send(AudioCmd::ToggleMute);
+                    let on = !matches!(sys.hotspot, Some(Hotspot::On(_)));
+                    if !matches!(sys.hotspot, None | Some(Hotspot::Busy | Hotspot::Offline)) {
+                        let _ = cx.cmd.sys.send(SysCmd::Hotspot(on));
+                        crate::log::used("switched the hotspot");
+                        cx.s.sys.hotspot = Some(Hotspot::Busy);
+                    }
                 }
                 _ => {
                     cx.c.mono = !cx.c.mono;
