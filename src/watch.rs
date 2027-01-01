@@ -168,14 +168,65 @@ fn busy(px: &[u8], w: usize) -> bool {
     across > 5 || down > w / 8
 }
 
+/// Windows' Snipping Tool: whose it is, and when it was last seen.
+#[derive(Default)]
+struct Snip(Option<(u32, Instant)>);
+impl Snip {
+    /// Is its bar on the screen? While choosing what to take there is a window of a kind of its own. While it records
+    /// only small ones are left, so from then on any window it keeps above all others counts.
+    fn look(&mut self) -> bool {
+        unsafe {
+            let of = |h: HWND| {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                pid
+            };
+            if let Ok(h) = FindWindowW(windows::core::w!("SnipOverlayRootWindow"), None) {
+                if IsWindowVisible(h).as_bool() {
+                    self.0 = Some((of(h), Instant::now()));
+                    return true;
+                }
+            }
+            let Some((pid, seen)) = &mut self.0 else { return false };
+            // The windows above all others come first.
+            let mut next = GetTopWindow(None);
+            for _ in 0..300 {
+                let Ok(h) = next else { break };
+                if GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                    break;
+                }
+                let (mut r, mut cloak) = (RECT::default(), 0u32);
+                if IsWindowVisible(h).as_bool() && of(h) == *pid && GetWindowRect(h, &mut r).is_ok() && r.right - r.left > 40 && r.bottom - r.top > 16 {
+                    let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloak as *mut _ as _, 4);
+                    if cloak == 0 {
+                        *seen = Instant::now();
+                        return true;
+                    }
+                }
+                next = GetWindow(h, GW_HWNDNEXT);
+            }
+            if seen.elapsed() > Duration::from_secs(20) {
+                self.0 = None;
+            }
+            false
+        }
+    }
+}
+
 pub fn windows(hub: Arc<Hub>) {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut last = None;
     let mut slow = Instant::now() - Duration::from_secs(9);
+    let (mut snip, mut aside) = (Snip::default(), None::<Instant>);
     // When the tab bar was last looked at, and how often in a row it was bare.
     let (mut looked, mut bare) = (Instant::now(), 0);
     loop {
-        let mut wake = false;
+        // Between choosing the area and recording it there is a moment with no bar at all.
+        if snip.look() {
+            aside = Some(Instant::now());
+        }
+        let s = aside.is_some_and(|t| t.elapsed() < Duration::from_millis(700));
+        let mut wake = hub.snipping.swap(s, Relaxed) != s;
         if let Ok(h) = behind() {
             if h != last {
                 // Asked once for each window that comes to the front.

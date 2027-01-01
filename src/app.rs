@@ -137,6 +137,10 @@ impl App {
     pub fn bare(&self) -> bool {
         self.slit && !self.open && self.view.timer.is_none() && self.view.share.is_none() && self.view.sending.is_none() && self.note.is_none() && self.knob.is_none()
     }
+    /// As good as closed: nothing of the open card is left to see.
+    pub fn shut(&self) -> bool {
+        !self.open && (self.h.x - self.h.target).abs() < 2.0 && (self.w.x - self.w.target).abs() < 4.0
+    }
     /// The closed notch is saying something.
     pub fn noting(&self) -> bool {
         !self.open && self.note.is_some() && (self.ui.now < self.note_end || self.note_more)

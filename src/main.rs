@@ -79,6 +79,8 @@ enum Ev {
     Wake,
     /// Another app asks for the controls.
     Show,
+    /// Another app switches desktops: how to look, and for how many milliseconds.
+    Slit(usize, u64),
     Drag(shell::Drop),
     #[cfg(debug_assertions)]
     Report,
@@ -104,6 +106,13 @@ fn push(e: Ev) {
 fn show_message() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("DynamicNotch.ShowControls")) })
+}
+
+/// Sent by the user's other apps while they switch desktops: 1 to be a slit, 2 to be the closed notch, 0 to decide
+/// for itself again. The second number says for how many milliseconds, so a lost message cannot leave it stuck.
+fn slit_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("DynamicNotch.Slit")) })
 }
 
 extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -164,6 +173,10 @@ extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         _ if m == show_message() => {
             push(Ev::Show);
+            return LRESULT(1);
+        }
+        _ if m == slit_message() => {
+            push(Ev::Slit(wp.0, lp.0.clamp(0, 5000) as u64));
             return LRESULT(1);
         }
         _ => return unsafe { DefWindowProcW(h, m, wp, lp) },
@@ -383,6 +396,8 @@ fn run() -> Result<()> {
     // A newcomer has yet to learn that it opens, so the first time it does so by itself.
     // When another app opened the controls. The mouse still has to get here, so they wait for it.
     let mut called: Option<Instant> = None;
+    // Another app decides for a moment whether this is a slit.
+    let mut told: Option<(bool, Instant)> = None;
     let mut greet = (!app.cfg.welcomed).then(Instant::now);
     let mut hidden = false;
     let mut checked = Instant::now();
@@ -405,12 +420,16 @@ fn run() -> Result<()> {
     let mut offered: Option<Instant> = None;
     // Folders the phone page has as ZIP files already.
     let mut zipped: Vec<PathBuf> = vec![];
+    // Windows' snipping bar is asked for once the notch has closed: it freezes the screen as it is then.
+    let mut snip: Option<(Instant, VIRTUAL_KEY)> = None;
     loop {
         app.ui.g.every = if moved { pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) } else { 1 };
         // Wait for something to do.
         let mut tick = false;
         if !dirty && !app.ui.moving && app.ui.live.is_none() {
             let ms = if hover.is_some() || app.open { 16 } else { 500 };
+            let ms = told.map_or(ms, |t| ms.min(t.1.saturating_duration_since(Instant::now()).as_millis() as u32 + 1));
+            let ms = if snip.is_some() { 16 } else { ms };
             let ms = app.view.wake.map_or(ms, |t| ms.min(t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1));
             // A slow background scene draws on its own timer; anything else still wakes us at once.
             if app.ui.calm > 0.0 && !hidden {
@@ -425,6 +444,13 @@ fn run() -> Result<()> {
         if app.view.wake.is_some_and(|t| t <= Instant::now()) {
             app.view.wake = None;
             dirty = true;
+        }
+        if let Some((t, k)) = snip {
+            let since = t.elapsed();
+            if since > Duration::from_millis(150) && app.shut() || since > Duration::from_millis(700) {
+                snip = None;
+                shell::keys(&[VK_LWIN, VK_SHIFT, k]);
+            }
         }
         #[cfg(debug_assertions)]
         perf.mark("screen wait");
@@ -515,6 +541,12 @@ fn run() -> Result<()> {
                 }
                 Ev::Blur => app.ui.focus = None,
                 Ev::Wake => {}
+                Ev::Slit(how, ms) => {
+                    told = (how == 1 || how == 2).then(|| (how == 1, Instant::now() + Duration::from_millis(ms)));
+                    if how == 1 && app.open && !dropping {
+                        app.set_open(false);
+                    }
+                }
                 Ev::Show if hidden => {}
                 Ev::Show if app.open && app.view.tab == Tab::Controls && !app.view.settings => {
                     called = None;
@@ -560,7 +592,8 @@ fn run() -> Result<()> {
             let _ = app.cmd.chore.send(watch::Chore::Clips(app.cfg.keep_clips.then(|| app.view.clips.clone())));
         }
         app.cfg.shelf.retain(|p| !gone.contains(p));
-        let slit = hub.maximized.load(Relaxed);
+        told = told.filter(|t| t.1 > Instant::now());
+        let slit = told.map_or(hub.maximized.load(Relaxed), |t| t.0);
         let browser = hub.browser.load(Relaxed);
         let clear = hub.clear.load(Relaxed);
         if (slit, browser, clear) != (app.slit, app.browser, app.clear) {
@@ -659,7 +692,7 @@ fn run() -> Result<()> {
         if hub.agent_news.swap(news, Relaxed) != news {
             hub.turned();
         }
-        let f = hub.fullscreen.load(Relaxed);
+        let f = hub.fullscreen.load(Relaxed) || hub.snipping.load(Relaxed);
         if f != hidden {
             hidden = f;
             app.set_open(false);
@@ -907,11 +940,11 @@ fn run() -> Result<()> {
                 }
                 Action::Snip => {
                     app.set_open(false);
-                    shell::keys(&[VK_LWIN, VK_SHIFT, VK_S]);
+                    snip = Some((Instant::now(), VK_S));
                 }
                 Action::Record => {
                     app.set_open(false);
-                    shell::keys(&[VK_LWIN, VK_SHIFT, VK_R]);
+                    snip = Some((Instant::now(), VK_R));
                 }
                 Action::Copy(k) => clipboard::write(hwnd, &k),
                 Action::Layout => push(Ev::Layout),

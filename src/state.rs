@@ -253,6 +253,8 @@ pub struct Hub {
     pub hwnd: AtomicIsize,
     pub maximized: AtomicBool,
     pub fullscreen: AtomicBool,
+    /// Windows' snipping bar is open, or records: it has its buttons where the notch is.
+    pub snipping: AtomicBool,
     /// The window behind the notch is a web browser.
     pub browser: AtomicBool,
     /// Nothing but the bare tab bar is behind the slit there.
@@ -276,7 +278,7 @@ pub struct Hub {
 
 impl Hub {
     pub fn new() -> Arc<Hub> {
-        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), browser: AtomicBool::new(false), clear: AtomicBool::new(false), strip: Mutex::new(None), levels: AtomicBool::new(false), agent_news: AtomicBool::new(false), chat_signs: AtomicBool::new(false), open: AtomicBool::new(false), calm: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
+        Arc::new(Hub { shared: Mutex::default(), wants: Wants::default(), hwnd: AtomicIsize::new(0), maximized: AtomicBool::new(false), fullscreen: AtomicBool::new(false), snipping: AtomicBool::new(false), browser: AtomicBool::new(false), clear: AtomicBool::new(false), strip: Mutex::new(None), levels: AtomicBool::new(false), agent_news: AtomicBool::new(false), chat_signs: AtomicBool::new(false), open: AtomicBool::new(false), calm: AtomicBool::new(false), turns: Mutex::new(0), turn: Condvar::new() })
     }
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())

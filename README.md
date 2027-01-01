@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.8.4** · 64-bit Windows 10 and 11 · one 4 MB setup file
+**Version 1.8.5** · 64-bit Windows 10 and 11 · one 4 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -122,6 +122,7 @@ cargo test              # tests
 - **Settings > Report a problem** opens a GitHub form with the app and Windows version filled in. Nothing is sent until you post it.
 - Night light is the notch's own, separate from the one in Windows. Scroll over its tile to change the warmth.
 - The hotspot is the one in Windows, with the name and password set there. It needs an internet connection to share.
+- While Windows' Snipping Tool is open or records, the notch hides, because that tool has its buttons in the same place.
 - Focus switches Windows' Do Not Disturb. With "Chats only" notifications that stays on, so that Windows does not show each message a second time; Focus then quiets the notch instead. It has no public interface, so a future Windows update could break it.
 - Battery, Balanced and Performance switch the power plans in Control Panel. If a PC has no plan for one of them, a copy of Windows' own is added.
 - Brightness of a separate monitor needs DDC/CI, which most have but some keep switched off in their menu.
