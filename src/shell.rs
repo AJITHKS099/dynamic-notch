@@ -39,7 +39,8 @@ pub fn decode_image(b: &[u8], max: u32) -> Option<Arc<Img>> {
     }
 }
 
-fn thumb(p: &Path) -> Option<Arc<Img>> {
+/// A picture of a file as Explorer shows it. For a program that is its icon.
+pub fn thumb(p: &Path) -> Option<Arc<Img>> {
     unsafe {
         let it: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(p), None).ok()?;
         let bmp = it.GetImage(SIZE { cx: 192, cy: 192 }, SIIGBF_RESIZETOFIT).ok()?;

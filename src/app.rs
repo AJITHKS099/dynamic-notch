@@ -40,8 +40,9 @@ pub struct App {
     pub clear: bool,
     /// 0 is a notch hanging from the edge, 1 a floating island.
     float: f32,
-    /// Visibility of the closed notch's contents.
+    /// Visibility of the closed notch's contents, and how wide it was with them last.
     idle: f32,
+    rest_w: f32,
     resting: bool,
     /// The last outline drawn, and the size it was made for.
     outline: Option<([f32; 7], ID2D1PathGeometry1)>,
@@ -72,7 +73,7 @@ impl App {
             view.tab = views::TABS.iter().map(|t| t.0).find(|t| format!("{t:?}") == p.tab).unwrap_or(view.tab);
             (view.page, view.clip_tab) = (p.page, p.clips);
         }
-        App { ui, hub, cmd, cfg, view, open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, clear: false, float, idle: 1.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, knob: None, knob_end: 0.0, knob_a: 0.0, knob_v: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
+        App { ui, hub, cmd, cfg, view, open: false, w: Spring::new(330.0), h: Spring::new(IDLE_H), shown: Tab::Music, fade: 1.0, over: 0.0, slit: false, browser: false, clear: false, float, idle: 1.0, rest_w: 0.0, resting: true, outline: None, note: None, note_end: 0.0, note_more: false, note_a: 0.0, knob: None, knob_end: 0.0, knob_a: 0.0, knob_v: 0.0, area: r(0.0, 0.0, 1.0, 1.0) }
     }
 
     /// Height of the closed notch.
@@ -237,7 +238,12 @@ impl App {
         } else {
             let w = views::idle_width(&mut self.ui.g, &self.hub.lock(), &self.cfg, &self.view, self.slit);
             let l = &self.cfg.look;
-            if self.slit { (w * 0.5 * l.slit_long, l.slit) } else { ((w + l.long) * l.tall, IDLE_H * l.tall) }
+            if self.slit {
+                (w * 0.5 * l.slit_long, l.slit)
+            } else {
+                self.rest_w = (w + l.long) * l.tall;
+                (self.rest_w, IDLE_H * l.tall)
+            }
         };
         self.w.target = tw;
         self.h.target = th;
@@ -443,7 +449,11 @@ impl App {
                 g
             }
         };
-        self.ui.g.fill_geo(&geo, th.bg.a(1.0 - self.cfg.look.glass));
+        // A notch that is all film has no colour of its own.
+        let filled = std::mem::take(&mut self.view.filled) && self.idle >= 1.0 && !gliding && p == 0.0;
+        if !filled {
+            self.ui.g.fill_geo(&geo, th.bg.a(1.0 - self.cfg.look.glass));
+        }
 
         let hub = self.hub.clone();
         let mut shared = hub.lock();
@@ -506,11 +516,25 @@ impl App {
             // Contents stay centred while the notch grows out of a slit.
             let y = b.y + ((b.h - ih) / 2.0).min(0.0);
             let tall = cx.c.look.tall;
+            let light = cx.ui.g.light;
+            if views::whole(cx.s, cx.c) {
+                // The picture keeps its size while a smaller shape grows, and grows along with a larger one.
+                let w0 = if self.rest_w > 0.0 { self.rest_w } else { b.w };
+                let zoom = (b.w / w0).max(b.h / ih).max(1.0);
+                let all = r(b.cx() - w0 * zoom / 2.0, y, w0 * zoom, ih * zoom);
+                let beats = cx.s.media.as_ref().is_some_and(|m| m.playing) && cx.c.look.song && cx.c.visualizer < 3;
+                let beside = if beats { views::Beside::Lively } else { views::Beside::Still };
+                let on = views::fill(&mut cx, all, zoom, (!mask).then_some((&geo, key)), beside);
+                cx.v.filled = on && !mask;
+                // Words on a picture are light, with a little shade, on a white notch too.
+                (cx.ui.g.light, cx.ui.g.shade) = (light && !on, on);
+            }
             cx.ui.enter(b.x, y);
             cx.ui.g.turn(0.0, tall, 0.0, 0.0);
             views::idle(&mut cx, b.w / tall);
             cx.ui.g.pop();
             cx.ui.leave(b.x, y);
+            (cx.ui.g.light, cx.ui.g.shade) = (light, false);
             if mask {
                 cx.ui.g.unlayer();
             }

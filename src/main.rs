@@ -13,6 +13,7 @@ mod bright;
 mod camera;
 mod clipboard;
 mod fans;
+mod films;
 mod gfx;
 mod hotspot;
 mod icons;
@@ -32,6 +33,7 @@ mod obs;
 mod perf;
 mod pack;
 mod remind;
+mod rings;
 mod sensors;
 mod shell;
 mod snapshot;
@@ -242,6 +244,11 @@ fn prefer_smooth() {
     }
 }
 
+/// In how many seconds the next picture of a calm scene is due: whole refreshes after the start of this one.
+fn again(calm: f32, every: f32, period: f32, began: Instant) -> f32 {
+    ((calm / period).round().max(every) * period - began.elapsed().as_secs_f32()).max(0.001)
+}
+
 /// How far to advance motion for a frame that took `gap` seconds to arrive.
 /// Screens show frames at even steps, so motion advances in even steps too.
 fn step(gap: f32, period: f32, was_moving: bool) -> f32 {
@@ -350,6 +357,7 @@ fn run() -> Result<()> {
         notify::tell(&hub, n);
     }
     go("stats", Box::new(stats::run));
+    rings::choose(&hub, cfg.rings());
     go("windows", Box::new(watch::windows));
     go("agents", Box::new(agents::run));
     go("obs", Box::new(obs::run));
@@ -459,6 +467,7 @@ fn run() -> Result<()> {
             if m.message == WM_QUIT {
                 night::restore();
                 osd::restore();
+                rings::give_back();
                 let _ = store::save(&store::file(), &app.cfg);
                 log::end();
                 if app.cfg.keep_clips && app.view.clips_at.is_some() {
@@ -763,6 +772,18 @@ fn run() -> Result<()> {
             _ => gfx::Frame::Whole,
         };
 
+        // Only a film moves: its next picture is a frame of its own, and nothing else is looked at.
+        if let gfx::Frame::Over(_) = how {
+            let at = Instant::now();
+            app.ui.now = t0.elapsed().as_secs_f64();
+            if app.ui.g.film_again(app.ui.now, false) {
+                let every = pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) as f32;
+                let due = -((again(app.ui.calm, every, app.ui.g.period, at) * 1e7) as i64);
+                let _ = unsafe { SetWaitableTimer(scene, &due, 0, None, None, false) };
+                (last, drawn, moved) = (at, at, false);
+                continue;
+            }
+        }
         let dt = last.elapsed().as_secs_f32();
         last = Instant::now();
         if moved && dt > 0.05 {
@@ -805,10 +826,8 @@ fn run() -> Result<()> {
         let moving = app.ui.moving || app.ui.live.is_some();
         moved = moving;
         if app.ui.calm > 0.0 && !moving {
-            // Whole refreshes apart, counted from the start of this frame, in units of 100 ns.
             let every = pace(app.cfg.fps, hub.lock().sys.battery.is_some_and(|b| !b.1), app.ui.g.period) as f32;
-            let gap = (app.ui.calm / app.ui.g.period).round().max(every) * app.ui.g.period - last.elapsed().as_secs_f32();
-            let due = -((gap.max(0.001) * 1e7) as i64);
+            let due = -((again(app.ui.calm, every, app.ui.g.period, last) * 1e7) as i64);
             let _ = unsafe { SetWaitableTimer(scene, &due, 0, None, None, false) };
         }
         #[cfg(debug_assertions)]
@@ -960,6 +979,7 @@ fn run() -> Result<()> {
         if app.cfg != saved {
             saved = app.cfg.clone();
             changed = Some(Instant::now());
+            rings::choose(&hub, app.cfg.rings());
         }
         if changed.is_some_and(|t| t.elapsed() > Duration::from_millis(400)) {
             changed = None;

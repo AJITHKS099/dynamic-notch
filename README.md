@@ -2,7 +2,7 @@
 
 A Dynamic Island for Windows. It is a small notch at the top centre of the screen that opens when you rest the mouse on it. Written in Rust and drawn with Direct2D, with no browser engine running in the background.
 
-**Version 1.8.5** · 64-bit Windows 10 and 11 · one 4 MB setup file
+**Version 1.9.0** · 64-bit Windows 10 and 11 · one 7 MB setup file
 
 ![The widgets tab, with a lake for the time of day and a plain for the weather](docs/images/hero.png)
 
@@ -18,9 +18,10 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 | Clipboard | History of text, links, pictures and files, plus saved snippets |
 | Widgets | Clock over a lake lit by the real sun and moon, to-do, weather, battery, PC stats, timer and reminders |
 | Weather | An open plain at the city's own time of day, with animals to match: a camel looking for water from 33°, rabbits, sheep, cows, frogs in the rain, a turtle in a storm, penguins in snow, deer in fog, a fox on clear nights |
-| Scenes | A racing car, a spinning tire, a rocket, a train, a paper plane, a basketball, fish, a campfire, a heartbeat or a fire-breathing dragon beside the clock |
-| Rivalries | Little films of over two minutes beside the clock: Goku vs Saitama, Sukuna vs Gojo, Naruto vs Sasuke, Luke vs Vader, Ronaldo vs Messi, Senna vs Prost, Federer vs Nadal and Ali vs Frazier. Fan-made drawings; the names belong to their owners |
-| Festive scenes | Small scenes beside the clock on the festivals of nearly 200 countries, Onam and Vishu among them. The country follows your weather city, or pick one in Settings |
+| Films | The closed notch plays a film: fifty-two of them, each a story of over two minutes in which nothing comes twice. It fills the whole notch behind the clock and the signs, or a small strip beside them; you choose. For every day there are a dragon, a night race, a spinning tire, a rocket to the moon, a steam train, basketball, a coral reef, a campfire, a heartbeat, northern lights, a black hole, jellyfish, a koi pond, clockwork, origami, a sky whale, a cat at the window, four seasons of one tree, hot-air balloons, the planets, a lighthouse, the life of a butterfly, a walk through Hokusai's prints, and a paper plane |
+| Rings | Alt+Tab lifts your open windows into a ring that turns in space, and Ctrl+Alt+Tab or four fingers on the touchpad do the same with desktops. Off until you switch them on |
+| Rivalries | Eight more films, two against each other: Goku vs Saitama, Sukuna vs Gojo, Naruto vs Sasuke, Luke vs Vader, Ronaldo vs Messi, Senna vs Prost, Federer vs Nadal and Ali vs Frazier. Fan-made drawings; the names belong to their owners |
+| Festivals | Twenty films that come by themselves on the festivals of nearly 200 countries: Diwali, Holi, Eid, Lunar New Year, Easter, Halloween, Christmas, Hanukkah, carnival, the Day of the Dead, the water festival, Onam with its snake boats, the Vishu Kani and more. The country follows your weather city, or pick one in Settings |
 | Controls | Brightness, volume, Wi-Fi and Bluetooth with a list behind each arrow to join networks and pair or connect devices, night light, Focus, mobile hotspot, black and white screen and power mode |
 | Launcher | Screenshot, snip, record and your own app buttons |
 | Volume and brightness | The closed notch shows the level while you change it, even from the slit. Windows' own display stays out of the way meanwhile |
@@ -29,7 +30,7 @@ A Dynamic Island for Windows. It is a small notch at the top centre of the scree
 
 ![The other tabs](docs/images/tabs.png)
 
-The closed notch shows the time, the song or its current lyric line, an OBS recording timer, and small festive scenes chosen by the date. With a maximized or split-screen window it shrinks to a thin slit.
+The closed notch shows the time, the song or its current lyric line, an OBS recording timer, and a film chosen by you or by the date. With a maximized or split-screen window it shrinks to a thin slit.
 
 ![The closed notch](docs/images/notch.png)
 
@@ -54,7 +55,7 @@ It updates itself: once a day it looks for a new version, and installs it while 
 - **Folders** go to another PC as they are, with everything in them; both need 1.8.1 or later. A phone gets a folder as a ZIP file, made in the temporary folder and removed later.
 - **Zip:** the box button on the shelf packs everything there into one ZIP file in Downloads.
 - **Over a web browser** the slit is a notch while nothing is behind it. When a tab gets there, it comes off the screen's edge and becomes a floating island, so that the tabs stay in sight. Settings can keep it an island.
-- **Customize:** the settings card has a second page for how the notch looks and moves: colours, see-through, roundness, sizes, speed, how soon it opens and closes, and what the closed notch shows. The clock, battery level, camera icon, microphone icon and decoration can each be switched off. "Reset the look" puts it all back.
+- **Customize:** the settings card has a second page for how the notch looks and moves: colours, see-through, roundness, sizes, speed, how soon it opens and closes, and what the closed notch shows. The clock, battery level, camera icon, microphone icon and decoration can each be switched off. With a film on, the notch keeps its size even if nothing else is on it. "Reset the look" puts it all back.
 - **Widgets:** in Customize, click a panel to hide or show it and drag it to another place. The others move up and grow to fill the gap.
 - **It opens where you left it**, also after a restart. Settings can switch that off.
 - **Files between PCs:** press PCs on the shelf and turn it on, on both computers. They have to be on the same Wi-Fi, router or Ethernet hub; no router or internet is needed. Click a computer to send it the files on your shelf. Whoever gets them is asked first, every time.
@@ -107,7 +108,9 @@ cargo test              # tests
 |---|---|
 | `src/main.rs`, `src/app.rs` | Window, frame loop, and what ties the state to the views |
 | `src/gfx.rs`, `src/ui.rs`, `src/anim.rs` | Drawing, controls and springs |
+| `src/rings` | The rings of windows and desktops, from MacDock. Its shader is compiled by the same script |
 | `src/scenes` | The clock's lake and the weather scenes, as shaders. Run `tools\scenes.ps1` after changing them |
+| `src/films` | The films of the closed notch. Each is one shader that works out every pixel, and a small Rust file with its story; there are no pictures or videos in it. The same script compiles and packs the shaders |
 | `src/media.rs`, `audio.rs`, `lyrics.rs`, `agents.rs`, `obs.rs`, `stats.rs`, `system.rs`, `net.rs` | Where the information comes from, on background threads |
 | `src/install.rs` | Install, update and remove. The setup file is this same program |
 | `docs/superpowers/` | Design and plan |
@@ -122,6 +125,7 @@ cargo test              # tests
 - **Settings > Report a problem** opens a GitHub form with the app and Windows version filled in. Nothing is sent until you post it.
 - Night light is the notch's own, separate from the one in Windows. Scroll over its tile to change the warmth.
 - The hotspot is the one in Windows, with the name and password set there. It needs an internet connection to share.
+- **Rings** are under Settings > Customize. Hold Alt and press Tab to turn the ring of windows, let go to switch, Esc to cancel. In the ring of desktops Tab, the arrows, the mouse wheel or dragging turn it; Enter, a click or 1 to 9 go there. Windows keeps these keys for itself, so while a ring is switched on the notch watches key presses to catch them; it stores nothing. In fullscreen apps and in apps that run as administrator, Windows' own Alt+Tab is used. The four-finger swipe switches Windows' own one off and puts it back when you turn it off or close the notch. If MacDock is running, it does all this instead. Only the main screen is covered.
 - While Windows' Snipping Tool is open or records, the notch hides, because that tool has its buttons in the same place.
 - Focus switches Windows' Do Not Disturb. With "Chats only" notifications that stays on, so that Windows does not show each message a second time; Focus then quiets the notch instead. It has no public interface, so a future Windows update could break it.
 - Battery, Balanced and Performance switch the power plans in Control Panel. If a PC has no plan for one of them, a copy of Windows' own is added.

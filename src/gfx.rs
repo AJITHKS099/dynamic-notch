@@ -23,6 +23,9 @@ use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_numerics::{Matrix3x2, Vector2};
 
+mod decor;
+pub use decor::film;
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Col(pub f32, pub f32, pub f32, pub f32);
 
@@ -254,6 +257,8 @@ fn make_ink(d: Maker, which: Scene) -> Option<Inked> {
     unsafe { d.0.CreatePixelShader(INK[which as usize], None, Some(&mut ink)) }.ok()?;
     ink.map(Inked)
 }
+/// An outline.
+pub type Geo = ID2D1PathGeometry1;
 /// How drawing a scene went.
 #[derive(PartialEq, Debug)]
 pub enum Shown {
@@ -281,6 +286,10 @@ struct Dev {
     soft: bool,
     shaders: Option<Shaders>,
     canvas: HashMap<Scene, Canvas>,
+    /// The film that plays in the notch.
+    decor: Option<decor::Decor>,
+    /// The screen's next picture, for a film that is painted straight onto it.
+    back: Option<ID3D11RenderTargetView>,
     target: Option<ID2D1Bitmap1>,
     ctx: ID2D1DeviceContext5,
     d3d: ID3D11Device,
@@ -322,6 +331,21 @@ pub struct Gfx {
     pub glass: bool,
     /// Set while the shape moves: text then glides instead of snapping to whole pixels.
     pub glide: bool,
+    /// Words lie on a picture and get a little shade of their own.
+    pub shade: bool,
+    /// The notch's own colour, for films that let it show.
+    pub ground: Col,
+    /// The colours of the country, for a film about its day.
+    pub flag: [crate::films::math::V3; 3],
+    /// Where words and signs lie on a notch that is all film, in pixels of the window, and the middle between them.
+    /// There is one for the notch itself and one for each small copy of it in the settings; `spot` says which is drawn.
+    quiet: [(Vec<[f32; 4]>, Option<f32>); 3],
+    pub spot: usize,
+    quiet_new: Vec<[f32; 4]>,
+    /// How far the pane that is drawn on lies from the window's corner.
+    shift: (f32, f32),
+    /// The moment of the film that goes under this frame.
+    film_now: f64,
     /// How many refreshes of the screen each frame stays, while things move.
     pub every: u32,
     layouts: HashMap<u64, (IDWriteTextLayout, u64)>,
@@ -383,7 +407,7 @@ fn make_dev(factory: &ID2D1Factory1, hwnd: Option<HWND>, w: u32, h: u32) -> Resu
             None => None,
         };
         let brush = ctx.CreateSolidColorBrush(&hex(0).d2d(), None)?;
-        Ok(Dev { soft, shaders: None, canvas: HashMap::new(), target: None, ctx, d3d, swap, ready, brush, _comp: comp, bitmaps: HashMap::new(), svgs: HashMap::new() })
+        Ok(Dev { soft, shaders: None, canvas: HashMap::new(), decor: None, back: None, target: None, ctx, d3d, swap, ready, brush, _comp: comp, bitmaps: HashMap::new(), svgs: HashMap::new() })
     }
 }
 
@@ -404,7 +428,7 @@ impl Gfx {
             let f0: &ID2D1Factory = &factory;
             let round = f0.CreateStrokeStyle(&base, None)?;
             let dash = f0.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_CUSTOM, ..base }, Some(&[3.5, 4.0]))?;
-            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), light: false, glass: false, glide: false, layouts: HashMap::new() })
+            Ok(Gfx { factory, dw, dev, hwnd, px: (w, h), scale, formats: HashMap::new(), dash, round, stack: vec![], frame: 0, lost: false, every: 1, waited: false, part: None, clipped: false, period: refresh_period(), light: false, glass: false, glide: false, shade: false, ground: hex(0), flag: Default::default(), quiet: Default::default(), spot: 0, quiet_new: vec![], shift: (0.0, 0.0), film_now: 0.0, layouts: HashMap::new() })
         }
     }
 
@@ -460,6 +484,12 @@ impl Gfx {
             self.rebuild()?;
             self.lost = false;
         }
+        self.shift = (0.0, 0.0);
+        if let Some(d) = &mut self.dev.decor {
+            if !matches!(how, Frame::Over(_)) {
+                d.anew();
+            }
+        }
         unsafe {
             self.frame += 1;
             // Buffer 0 is always the one to draw on, so one link to it serves every frame.
@@ -499,14 +529,28 @@ impl Gfx {
         Ok(())
     }
 
-    /// Finishes the frame. A lost graphics device is rebuilt for the next one.
-    pub fn end(&mut self, vsync: bool) {
-        unsafe {
+    /// Ends the drawing, and puts the film under it if there is one.
+    fn finish(&mut self) -> Result<()> {
+        let drawn = unsafe {
             if std::mem::take(&mut self.clipped) {
                 self.dev.ctx.PopAxisAlignedClip();
             }
             let drawn = self.dev.ctx.EndDraw(None, None);
             self.dev.ctx.SetTarget(None);
+            drawn
+        };
+        if self.dev.decor.as_ref().is_some_and(|d| d.under) {
+            self.underlay(self.film_now);
+        }
+        drawn
+    }
+    /// Finishes the frame. A lost graphics device is rebuilt for the next one.
+    pub fn end(&mut self, vsync: bool) {
+        self.lost |= self.finish().is_err();
+        self.present(vsync);
+    }
+    fn present(&mut self, vsync: bool) {
+        unsafe {
             // Naming the changed area lets Windows leave the rest of the screen alone too.
             let shown = match self.part {
                 Some(p) if p[2] > p[0] && p[3] > p[1] => {
@@ -515,9 +559,7 @@ impl Gfx {
                 }
                 _ => self.dev.swap.Present(vsync as u32, DXGI_PRESENT(0)),
             };
-            if drawn.is_err() || shown.is_err() {
-                self.lost = true;
-            }
+            self.lost |= shown.is_err();
         }
         self.waited = false;
         let f = self.frame;
@@ -537,6 +579,10 @@ impl Gfx {
         self.dev.bitmaps = HashMap::new();
         self.dev.canvas = HashMap::new();
         self.dev.shaders = None;
+        // What plays in the closed notch stays; anything else would be seen to go and come back.
+        if self.dev.decor.as_ref().is_some_and(|d| d.idle()) {
+            self.dev.decor = None;
+        }
         if let Ok(d) = self.dev.d3d.cast::<IDXGIDevice3>() {
             unsafe {
                 self.dev.d3d.GetImmediateContext().map(|c| c.ClearState()).ok();
@@ -547,12 +593,8 @@ impl Gfx {
 
     /// Ends the frame and returns its pixels (used by `--snapshot`).
     pub fn end_and_read(&mut self) -> Result<(u32, u32, Vec<u8>)> {
+        self.finish()?;
         unsafe {
-            if std::mem::take(&mut self.clipped) {
-                self.dev.ctx.PopAxisAlignedClip();
-            }
-            self.dev.ctx.EndDraw(None, None)?;
-            self.dev.ctx.SetTarget(None);
             let tex: ID3D11Texture2D = self.dev.swap.GetBuffer(0)?;
             let mut d = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut d);
@@ -887,6 +929,13 @@ impl Gfx {
         self.pop();
     }
     pub fn icon(&mut self, body: &'static str, cx: f32, cy: f32, size: f32, c: Col) {
+        if self.shade {
+            // The same glow of darkness as round words: the sign itself, in strokes that get wider and fainter.
+            let strokes: &[(f32, f32)] = if self.glide { &[(5.0, 0.26)] } else { &[(3.6, 0.20), (5.6, 0.15), (8.0, 0.10), (11.0, 0.06), (14.5, 0.04)] };
+            for (w, a) in strokes {
+                self.put_icon(body, cx, cy + 0.5, size, hex(0).a(a * c.3), *w, false);
+            }
+        }
         self.put_icon(body, cx, cy, size, c, 1.75, false)
     }
     pub fn icon_solid(&mut self, body: &'static str, cx: f32, cy: f32, size: f32, c: Col) {
@@ -952,6 +1001,16 @@ impl Gfx {
             Al::R => Fit::R,
         };
         let Some(l) = self.layout(s, st, b.w, b.h, fit) else { return };
+        if self.shade {
+            // A soft glow of darkness, made of many faint copies around it. At rest it is drawn once and then kept.
+            let rings: &[(f32, usize, f32)] = if self.glide { &[(1.8, 6, 0.16)] } else { &[(1.5, 8, 0.13), (3.2, 12, 0.07), (5.4, 14, 0.035)] };
+            for (far, n, a) in rings {
+                for i in 0..*n {
+                    let (y, x) = (i as f32 / *n as f32 * std::f32::consts::TAU).sin_cos();
+                    self.put_text(&l, b.x + x * far, b.y + y * far + 0.6, self.solid(hex(0).a(a * c.3)), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                }
+            }
+        }
         self.put_text(&l, b.x, b.y, self.solid(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     }
     /// One line that melts away at the right edge when too long.

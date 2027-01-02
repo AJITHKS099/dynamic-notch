@@ -225,6 +225,7 @@ pub fn remove(silent: bool) {
         crate::camera::switch(true);
     }
     stop();
+    crate::rings::give_back();
     // Nor stay Windows' notifications as this app had set them. Installed again, it asks again.
     let mut c = crate::store::load(&crate::store::file());
     if c.banners != (false, false) {

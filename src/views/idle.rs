@@ -72,6 +72,20 @@ pub fn idle_width(g: &mut Gfx, s: &Shared, c: &Config, v: &View, slit: bool) -> 
     if slit {
         return if plain { 330.0 } else { 397.0 };
     }
+    // All film, it keeps its size whatever is switched off: as if everything were there.
+    let mut all;
+    let (mut c, filled) = (c, super::season::whole(s, c));
+    if filled {
+        all = c.clone();
+        (all.look.clock, all.look.battery, all.look.mic, all.look.camera) = (true, true, true, true);
+        if all.look.left == 4 {
+            all.look.left = 0;
+        }
+        if all.look.right == 3 {
+            all.look.right = 0;
+        }
+        c = &all;
+    }
     let (l, r) = ends(c);
     let left = says(l, s, c).map_or(0.0, |w| room(g, &w));
     // Only as wide as what it says.
@@ -101,6 +115,9 @@ pub fn idle_width(g: &mut Gfx, s: &Shared, c: &Config, v: &View, slit: bool) -> 
 
 pub fn idle(cx: &mut Cx, w: f32) {
     let cy = IDLE_H / 2.0;
+    // Where words and signs are. A film behind them keeps dark there, and plays its story in between.
+    cx.ui.g.quiet_from();
+    let (mut from, mut to) = (0.0, w);
     let left = r(11.0, 10.0, 46.0, 46.0);
     let mut right = w - 24.0;
     let words = super::lyrics::on_notch(cx.s, cx.c, cx.v);
@@ -113,7 +130,11 @@ pub fn idle(cx: &mut Cx, w: f32) {
     let mono = St(21.0, 500, true);
     let (mut clock_only, mut gap) = (false, 0.0);
     // Left side: the call, else the song, else the time.
+    if call.is_some() || media.is_some() {
+        from = left.x + left.w;
+    }
     if call.is_some() {
+        cx.ui.g.quiet(left);
         cx.ui.g.rect(left, 14.0, GREEN.a(0.2));
         cx.ui.g.icon(icons::MIC, left.cx(), left.cy(), 25.0, GREEN);
     } else if let Some(m) = &media {
@@ -130,10 +151,13 @@ pub fn idle(cx: &mut Cx, w: f32) {
         if let Some((t, st, c)) = says(lead, cx.s, cx.c) {
             let n = cx.ui.g.measure(&t, st);
             gap = 24.0 + n + 6.0;
+            from = gap;
+            cx.ui.g.quiet(r(24.0, cy - 9.0, n, 18.0));
             cx.ui.g.text(&t, r(24.0, 0.0, n + 8.0, IDLE_H), st, c, Al::L);
         }
     }
     // Right side.
+    let end = right;
     if let Some((_, start)) = call {
         let t = clock(filetime_secs().saturating_sub(start) as f64);
         cx.ui.g.text(&t, r(w - 170.0, 0.0, 146.0, IDLE_H), mono, GREEN, Al::R);
@@ -158,12 +182,20 @@ pub fn idle(cx: &mut Cx, w: f32) {
             cx.v.wake_in(1.02 - run.secs().fract() as f32);
         }
     } else if let Some(m) = &media {
+        if cx.c.visualizer < 3 {
+            cx.ui.g.quiet(r(w - 61.0, cy - 14.0, 38.0, 26.0));
+        }
         visual(cx, m, w - 61.0, cy);
         right -= 58.0;
     } else if let Some((t, st, c)) = says(trail, cx.s, cx.c) {
         let n = cx.ui.g.measure(&t, st);
         cx.ui.g.text(&t, r(w - 24.0 - n - 8.0, 0.0, n + 8.0, IDLE_H), st, c, Al::R);
         right -= if trail == Bit::Battery { 74.0 } else { n + 16.0 };
+        cx.ui.g.quiet(r(w - 24.0 - n, cy - 8.0, n, 16.0));
+    }
+    if right < end && media.is_none() && trail == Bit::None {
+        // A call, a timer or a recording says how long it lasts.
+        cx.ui.g.quiet(r(right + 20.0, cy - 9.0, w - 44.0 - right, 18.0));
     }
     // White: apps may use it. Green: one does. Red: none can.
     let muted = cx.s.audio.mic_muted;
@@ -178,20 +210,32 @@ pub fn idle(cx: &mut Cx, w: f32) {
             Access::Blocked => (off, RED),
         };
         cx.ui.g.icon(icon, right - 10.0, cy, 23.0, c);
+        cx.ui.g.quiet(r(right - 20.0, cy - 10.0, 20.0, 20.0));
         right -= 31.0;
     }
     if bell {
         cx.ui.g.icon(icons::BELL, right - 10.0, cy, 24.0, hex(0xFFB340));
+        cx.ui.g.quiet(r(right - 20.0, cy - 10.0, 20.0, 20.0));
         right -= 30.0;
     }
+    if right < end {
+        to = right - 6.0;
+    }
     if let Some(m) = media.as_ref().filter(|_| words) {
+        cx.ui.g.quiet(r(70.0, cy - 12.0, right - 12.0 - 70.0, 24.0));
         super::lyrics::line(cx, m, r(70.0, 0.0, right - 12.0 - 70.0, IDLE_H));
     }
+    // Between its two ends, unless those leave hardly any room.
+    cx.ui.g.quiet_to(if to - from > 60.0 && !words { (from + to) / 2.0 } else { w / 2.0 });
+    super::season::coming(cx, (from + to) / 2.0, cy);
     if clock_only {
+        // Not as far as where the corners are round.
+        let gap = gap.max(30.0);
         let b = r(gap, 0.0, right - 6.0 - gap, IDLE_H);
         match cx.v.sending {
             // A transfer takes the place of the scene.
             Some(p) => {
+                cx.ui.g.quiet(r(b.cx() - 42.0, cy - 10.0, 84.0, 20.0));
                 cx.ui.g.icon(icons::PHONE, b.cx() - 30.0, cy, 21.0, GREEN);
                 cx.ui.g.text(&format!("{:.0}%", p * 100.0), r(b.cx() - 14.0, 0.0, 70.0, IDLE_H), St(21.0, 500, false), GREEN, Al::L);
             }
@@ -201,7 +245,7 @@ pub fn idle(cx: &mut Cx, w: f32) {
                     cx.ui.g.text(&t, r(b.x, 0.0, b.w, IDLE_H), st, c.a(0.75), Al::C);
                 }
             }
-            None if b.w > 60.0 && cx.c.look.middle == 0 => super::season::season(cx, b),
+            None if b.w > 60.0 && cx.c.look.middle == 0 && !super::season::whole(cx.s, cx.c) => super::season::season(cx, b),
             None => {}
         }
     }

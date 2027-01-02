@@ -51,11 +51,26 @@ pub enum Scene {
     Sabers,
     Tennis,
     Boxing,
+    // Films for every day, drawn by the graphics chip.
+    Aurora,
+    BlackHole,
+    Jellyfish,
+    Koi,
+    Clockwork,
+    Origami,
+    Whale,
+    Window,
+    Seasons,
+    Balloons,
+    Planets,
+    Lighthouse,
+    Butterfly,
+    Hokusai,
 }
 use Scene::*;
 /// The order is stored in people's settings: add new ones at the end.
-pub const SCENES: [Scene; 38] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat, Duel, Dragon, Onam, Vishu, Curses, Football, Racers, Ninjas, Sabers, Tennis, Boxing];
-pub const SCENE_NAMES: [&str; 38] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat", "Goku vs Saitama", "Dragon", "Onam", "Vishu", "Sukuna vs Gojo", "Ronaldo vs Messi", "Senna vs Prost", "Naruto vs Sasuke", "Luke vs Vader", "Federer vs Nadal", "Ali vs Frazier"];
+pub const SCENES: [Scene; 52] = [Snow, Fireworks, Kites, Colours, Hearts, Holi, Diwali, Lanterns, Crescent, Eggs, Pumpkins, Blossom, Water, Confetti, Banners, Leaves, Clover, Candles, Race, Tire, Rocket, Train, Plane, Ball, Fish, Campfire, Heartbeat, Duel, Dragon, Onam, Vishu, Curses, Football, Racers, Ninjas, Sabers, Tennis, Boxing, Aurora, BlackHole, Jellyfish, Koi, Clockwork, Origami, Whale, Window, Seasons, Balloons, Planets, Lighthouse, Butterfly, Hokusai];
+pub const SCENE_NAMES: [&str; 52] = ["Snow", "Fireworks", "Kites", "National colours", "Hearts", "Holi", "Diwali", "Lanterns", "Crescent moon", "Easter eggs", "Pumpkins", "Blossom", "Water", "Confetti", "Paper banners", "Autumn leaves", "Clover", "Hanukkah", "Race car", "Spinning tire", "Rocket", "Train", "Paper plane", "Basketball", "Fish", "Campfire", "Heartbeat", "Goku vs Saitama", "Dragon", "Onam", "Vishu", "Sukuna vs Gojo", "Ronaldo vs Messi", "Senna vs Prost", "Naruto vs Sasuke", "Luke vs Vader", "Federer vs Nadal", "Ali vs Frazier", "Northern lights", "Black hole", "Jellyfish", "Koi pond", "Clockwork", "Origami", "Sky whale", "Cat at the window", "Four seasons", "Hot-air balloons", "Planets", "Lighthouse", "Butterfly", "Hokusai"];
 
 /// Code, name, national days (month and day), colours and customs.
 /// Colours: R red, W white, B blue, G green, Y yellow, O orange, K black, L light blue, M maroon. "/" sets them side by side.

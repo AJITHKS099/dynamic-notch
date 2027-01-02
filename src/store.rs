@@ -64,10 +64,12 @@ pub struct Look {
     pub camera: bool,
     /// The song takes the place of the clock.
     pub song: bool,
+    /// The decoration fills the whole closed notch, under its words and signs, and not only a strip in its middle.
+    pub whole: bool,
 }
 impl Default for Look {
     fn default() -> Self {
-        Look { depth: 0.0, hue: 0.6, accent: None, glass: 0.0, round: 1.0, long: 0.0, tall: 1.0, slit_long: 1.0, slit: 10.0, speed: 1.0, open_after: 70.0, close_after: 200.0, left: 0, middle: 0, right: 0, clock: true, battery: true, mic: true, camera: true, song: true }
+        Look { depth: 0.0, hue: 0.6, accent: None, glass: 0.0, round: 1.0, long: 0.0, tall: 1.0, slit_long: 1.0, slit: 10.0, speed: 1.0, open_after: 70.0, close_after: 200.0, left: 0, middle: 0, right: 0, clock: true, battery: true, mic: true, camera: true, song: true, whole: true }
     }
 }
 impl Look {
@@ -162,6 +164,12 @@ pub struct Config {
     pub panel_hidden: Vec<String>,
     /// Opens where it was left, also after a restart.
     pub keep_place: bool,
+    /// Alt+Tab turns a ring of windows, Ctrl+Alt+Tab one of desktops, and four fingers turn that too.
+    pub ring_windows: bool,
+    pub ring_desktops: bool,
+    pub ring_swipes: bool,
+    /// 0 slow, 1 normal, 2 fast.
+    pub ring_speed: usize,
     pub place: Place,
     /// Lines too long for the notch move along with the song.
     pub slide_words: bool,
@@ -228,6 +236,10 @@ impl Default for Config {
             panel_order: vec![],
             panel_hidden: vec![],
             keep_place: true,
+            ring_windows: false,
+            ring_desktops: false,
+            ring_swipes: true,
+            ring_speed: 1,
             place: Place::default(),
             slide_words: true,
             latin_words: true,
@@ -244,6 +256,11 @@ pub fn dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     // The app's first name. Kept so that nobody's settings go missing.
     home.join(".dynamic-island")
+}
+impl Config {
+    pub fn rings(&self) -> crate::rings::Choice {
+        crate::rings::Choice { windows: self.ring_windows, desktops: self.ring_desktops, swipes: self.ring_swipes, speed: self.ring_speed }
+    }
 }
 pub fn file() -> PathBuf {
     dir().join("config.json")

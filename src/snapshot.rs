@@ -144,6 +144,25 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         app.cfg.chats_asked = false;
         return shot(&mut app, "19-chats");
     }
+    if std::env::var("SNAP_FILMS").is_ok() {
+        films(&mut app, &hub, &shot)?;
+        // Opening and closing while one plays, picture by picture.
+        app.cfg.decor = 43;
+        hub.lock().media = None;
+        app.ui.g.film_ready(crate::gfx::film(crate::world::Scene::Koi).unwrap(), (290, 52), true);
+        app.settle();
+        for i in 0..46 {
+            if i == 4 || i == 26 {
+                app.set_open(i == 4);
+            }
+            (app.ui.dt, app.ui.now) = (1.0 / 60.0, 76.0 + i as f64 / 60.0);
+            app.ui.g.begin(Frame::Whole)?;
+            app.draw();
+            let (w, h, px) = app.ui.g.end_and_read()?;
+            save(&dir.join(format!("f-move-{i:02}.bmp")), w, h, &px, zoom > 1.0);
+        }
+        return Ok(());
+    }
     if std::env::var_os("SNAP_NEW").is_some() {
         return newest(&mut app, &hub, &shot);
     }
@@ -173,24 +192,8 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
         }
         return Ok(());
     }
-    // The clock with each festive scene, at a few moments.
     let media = hub.lock().media.take();
     hub.lock().sys.call = None;
-    hub.lock().audio.mic_muted = true;
-    for (i, n) in crate::views::SCENE_NAMES.iter().enumerate() {
-        app.cfg.decor = i + 2;
-        for k in 0..4 {
-            app.ui.now = 11.0 + k as f64 * 0.83;
-            shot(&mut app, &format!("season-{n}-{k}"))?;
-        }
-    }
-    app.cfg.decor = 5;
-    for (n, c) in [("us", "RWB"), ("fr", "/BWR"), ("br", "GYB"), ("de", "KRY"), ("za", "RWGYK")] {
-        hub.lock().fest.colours = c;
-        shot(&mut app, &format!("flag-{n}"))?;
-    }
-    app.ui.now = 10.0;
-    app.cfg.decor = 0;
     hub.lock().audio.mic_muted = false;
     use Access::*;
     for (n, m, c) in [("allowed", Allowed, Allowed), ("inuse", InUse, InUse), ("blocked", Blocked, Blocked), ("camera", Allowed, InUse)] {
@@ -416,6 +419,79 @@ pub fn run(dir: &Path, zoom: f32) -> windows::core::Result<()> {
 
 type Shot<'a> = &'a dyn Fn(&mut App, &str) -> windows::core::Result<()>;
 
+/// The films, each at a few moments of its story, and one of them in other looks. Alone with SNAP_FILMS set.
+fn films(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()> {
+    use crate::store::Look;
+    let media = hub.lock().media.take();
+    let call = hub.lock().sys.call.take();
+    let only = std::env::var("FILM").ok();
+    for (i, s) in crate::world::SCENES.iter().enumerate() {
+        let Some(f) = crate::gfx::film(*s) else { continue };
+        if only.as_ref().is_some_and(|n| !n.contains(&format!("{s:?}"))) {
+            continue;
+        }
+        app.cfg.decor = i + 2;
+        app.ui.g.film_ready(f, (96, 48), false);
+        for k in 0..6 {
+            app.cfg.look.whole = k > 2;
+            app.ui.now = (f.round * [0.18, 0.52, 0.85][k % 3]) as f64 + std::env::var("AT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            shot(app, &format!("f-{}-{k}", crate::views::SCENE_NAMES[i]))?;
+        }
+    }
+    let bare = Look { clock: false, battery: false, mic: false, camera: false, ..Default::default() };
+    let looks = [
+        ("plain", Look::default()),
+        ("tall", Look { tall: 1.3, round: 0.5, ..Default::default() }),
+        ("long", Look { long: 160.0, ..Default::default() }),
+        ("glass", Look { glass: 0.5, ..Default::default() }),
+        ("blue", Look { depth: 0.7, hue: 0.62, ..Default::default() }),
+        // The film alone; and without it the notch is only as wide as what is left.
+        ("bare", bare.clone()),
+        ("bare-strip", Look { whole: false, ..bare }),
+    ];
+    let koi = crate::gfx::film(crate::world::Scene::Koi).unwrap();
+    let number = |s| crate::world::SCENES.iter().position(|o| *o == s).unwrap() + 2;
+    app.cfg.decor = number(crate::world::Scene::Koi);
+    for (n, l) in looks {
+        app.cfg.look = l;
+        for shape in [0, 1] {
+            app.cfg.shape = shape;
+            app.ui.g.film_ready(koi, (96, 48), false);
+            shot(app, &format!("f-look-{n}-{shape}"))?;
+        }
+    }
+    (app.cfg.look, app.cfg.shape) = (Look::default(), Config::default().shape);
+    // On a white notch, and with music in front of it.
+    for (n, white, song) in [("white", true, false), ("white-strip", true, false), ("music", false, true), ("off", false, false)] {
+        app.cfg.look.whole = n != "white-strip";
+        app.cfg.decor = if n == "off" { 0 } else { number(crate::world::Scene::Koi) };
+        app.cfg.surface = if white { crate::views::WHITE } else { Config::default().surface };
+        hub.lock().media = media.clone().filter(|_| song);
+        app.ui.g.film_ready(koi, (96, 48), false);
+        shot(app, &format!("f-look-{n}"))?;
+    }
+    (app.cfg.surface, app.cfg.look, hub.lock().media) = (Config::default().surface, Look::default(), None);
+    // A national day, in the colours of several nations.
+    app.cfg.decor = number(crate::world::Scene::Colours);
+    for (n, c) in [("us", "RWB"), ("fr", "/BWR"), ("br", "GYB"), ("de", "KRY"), ("za", "RWGYK")] {
+        hub.lock().fest.colours = c;
+        app.ui.g.film_ready(crate::gfx::film(crate::world::Scene::Colours).unwrap(), (96, 48), false);
+        app.ui.now = 32.0;
+        shot(app, &format!("f-flag-{n}"))?;
+    }
+    hub.lock().fest.colours = "";
+    app.cfg.decor = number(crate::world::Scene::Koi);
+    app.ui.g.film_ready(koi, (96, 48), false);
+    (app.cfg.look, app.open, app.view.settings, app.view.custom) = (Look::default(), true, true, true);
+    for i in 0..8 {
+        app.ui.scroll.insert("customize", (i as f32 * 430.0, i as f32 * 430.0));
+        shot(app, &format!("f-customize-{i}"))?;
+    }
+    (app.open, app.view.settings, app.view.custom, app.cfg.decor, app.cfg.shape, app.ui.now) = (false, false, false, 0, Config::default().shape, 10.0);
+    (hub.lock().media, hub.lock().sys.call) = (media, call);
+    Ok(())
+}
+
 /// What can be customized, and the computers on the shelf page. Alone with SNAP_NEW set.
 fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()> {
     use crate::lan::{Offer, Peer};
@@ -424,16 +500,6 @@ fn newest(app: &mut App, hub: &Arc<Hub>, shot: Shot) -> windows::core::Result<()
     use crate::views::board::Panel;
     let media = hub.lock().media.take();
     hub.lock().sys.call = None;
-    // Each scene that belongs to no day, at a few moments.
-    for i in 27..crate::views::SCENE_NAMES.len() {
-        app.cfg.decor = i + 2;
-        // The duel is a long story, the others are short.
-        let (n, step) = if i == 27 || i > 30 { (72, 2.0) } else { (16, 0.63) };
-        for k in 0..n {
-            app.ui.now = 720.0 + k as f64 * step;
-            shot(app, &format!("n-scene-{}-{k}", crate::views::SCENE_NAMES[i]))?;
-        }
-    }
     app.ui.now = 10.0;
     app.cfg.decor = 20;
     // Closed, in other shapes.

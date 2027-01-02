@@ -15,12 +15,6 @@ mod nearby;
 pub mod notice;
 mod panels;
 mod reminders;
-mod everyday;
-mod festive;
-mod legends;
-mod rivals;
-mod sports;
-mod tales;
 mod season;
 mod settings;
 mod shelf;
@@ -29,7 +23,7 @@ mod welcome;
 pub mod widgets;
 
 pub use idle::{idle, idle_width};
-pub use season::season;
+pub use season::{fill, season, whole, Beside};
 pub use crate::world::SCENE_NAMES;
 pub use settings::{overlay, OVERLAY};
 pub use widgets::{hm, zones};
@@ -249,6 +243,9 @@ pub struct View {
     pub bands: [f32; 5],
     /// Where the festive scene is, if one is showing.
     pub gap: Option<(R, [i32; 4])>,
+    /// A film that will fill the whole closed notch is on its way, and it fills it already.
+    pub coming: bool,
+    pub filled: bool,
     /// Finished agents the user cleared: (session, when it finished).
     pub cleared: Vec<(String, u64)>,
     /// Which welcome card is showing.
@@ -260,7 +257,7 @@ pub struct View {
 }
 impl View {
     pub fn new() -> View {
-        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, also: None, custom: false, lan: false, browse: Default::default(), offer: 0, offered: None, sure: 0.0, slid: (-2.0, 0.0), adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: [1400.0; 2], fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
+        View { tab: Tab::Music, settings: false, clips: vec![], clip_tab: 0, copied: None, page: 0, also: None, custom: false, lan: false, browse: Default::default(), offer: 0, offered: None, sure: 0.0, slid: (-2.0, 0.0), adding: false, city_edit: false, countries: false, noted: None, near: None, near_on: None, near_ask: None, near_show: false, settings_h: [1400.0; 2], fest_asked: (String::new(), 0), timer: None, timer_rang: None, share: None, share_failed: false, phone: false, sending: None, wake: None, asked: None, lyric: -1.0, notch_line: (-2.0, 1.0), gliding: false, no_time: false, announced: 0, reminded: None, press: (0.0, 0.0), want: [(0.0, 0.0); 2], dim: 0.0, dim_from: f32::MAX, dusk: (None, (0, 0), false), clips_at: None, pretend: None, autostart: false, drag: None, bands: [0.0; 5], gap: None, coming: false, filled: false, cleared: vec![], welcome: 0, slides: Default::default(), carry: None }
     }
 }
 

@@ -5,7 +5,7 @@ use super::*;
 use crate::store::Look;
 
 /// The scenes that belong to no day, and the festive ones, by their place in the stored list.
-const DAILY: [usize; 10] = [28, 18, 19, 20, 21, 22, 23, 24, 25, 26];
+const DAILY: [usize; 24] = [28, 18, 19, 20, 21, 22, 23, 24, 25, 26, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51];
 /// Two against each other, each a story of more than two minutes.
 const RIVALS: [usize; 8] = [27, 31, 32, 33, 34, 35, 36, 37];
 const FESTIVE: [usize; 20] = [0, 1, 2, 3, 4, 5, 6, 29, 30, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
@@ -15,9 +15,9 @@ fn head(cx: &mut Cx, view: R, y: &mut f32, s: &str) {
     *y += 32.0;
 }
 
-/// The closed notch and the slit as they are now, on a bit of wallpaper.
-fn preview(cx: &mut Cx, view: R, y: &mut f32) {
-    let b = r(view.x + 20.0, *y, 602.0, 132.0);
+/// The closed notch and the slit as they are now, on a bit of wallpaper. `near` shows the notch alone, and larger.
+fn preview(cx: &mut Cx, view: R, y: &mut f32, near: bool) {
+    let b = r(view.x + 20.0, *y, 602.0, if near { 20.0 + 1.5 * IDLE_H } else { 132.0 });
     *y += b.h + 14.0;
     if b.y > view.y + view.h || b.y + b.h < view.y {
         return;
@@ -29,16 +29,23 @@ fn preview(cx: &mut Cx, view: R, y: &mut f32) {
     let gap = cx.v.gap.take();
     let w = idle_width(&mut cx.ui.g, cx.s, cx.c, cx.v, false) + l.long;
     let half = idle_width(&mut cx.ui.g, cx.s, cx.c, cx.v, true) * 0.5 * l.slit_long;
-    let z = (570.0 / (w * l.tall)).min(0.94);
+    let most = if near { 1.5 / l.tall } else { 0.94 };
+    let z = (570.0 / (w * l.tall)).min(most);
     let float = cx.c.shape == 0;
     let top = if float { b.y + 8.0 } else { b.y };
-    let (bg, edge) = (cx.ui.th.bg.a(1.0 - l.glass), cx.ui.th.edge);
-    for (w, h, y, rad) in [(w * l.tall, IDLE_H * l.tall, top, if float { 33.0 * l.tall } else { 26.0 }), (half, l.slit, b.y + b.h - 26.0, if float { 33.0 } else { 7.0 })] {
+    let (bg, edge, light) = (cx.ui.th.bg.a(1.0 - l.glass), cx.ui.th.edge, cx.ui.g.light);
+    let shapes = [(w * l.tall, IDLE_H * l.tall, top, if float { 33.0 * l.tall } else { 26.0 }), (half, l.slit, b.y + b.h - 26.0, if float { 33.0 } else { 7.0 })];
+    for (w, h, y, rad) in shapes.into_iter().take(if near { 1 } else { 2 }) {
         let (w, h) = (w * z, h * z);
         let rad = (rad * l.round * z).min(h * if float { 0.5 } else { 1.0 });
         let s = r(b.cx() - w / 2.0, y, w, h);
         if let Ok(o) = cx.ui.g.island(s, rad, if float { 0.0 } else { h.min(8.0) * z }, if float { rad } else { 0.0 }) {
             cx.ui.g.fill_geo(&o, bg);
+            if h > l.slit * z && whole(cx.s, cx.c) {
+                cx.ui.g.spot = 1 + near as usize;
+                let on = fill(cx, s, 1.0, Some((&o, [0.0; 7])), Beside::Page);
+                (cx.ui.g.light, cx.ui.g.shade) = (light && !on, on);
+            }
             cx.ui.g.stroke_geo(&o, 1.0, edge.a(0.7));
         }
     }
@@ -47,7 +54,7 @@ fn preview(cx: &mut Cx, view: R, y: &mut f32) {
     cx.ui.g.turn(0.0, k, 0.0, 0.0);
     let glass = std::mem::replace(&mut cx.ui.g.glass, true);
     idle(cx, w);
-    cx.ui.g.glass = glass;
+    (cx.ui.g.glass, cx.ui.g.light, cx.ui.g.shade, cx.ui.g.spot) = (glass, light, false, 0);
     cx.ui.g.pop();
     cx.ui.g.pop();
     cx.v.gap = gap;
@@ -57,7 +64,7 @@ fn preview(cx: &mut Cx, view: R, y: &mut f32) {
 pub fn page(cx: &mut Cx, view: R, y: &mut f32) {
     const NO_YES: [&str; 2] = ["Off", "On"];
     const OWN: [&str; 2] = ["From the surface", "My own"];
-    preview(cx, view, y);
+    preview(cx, view, y, false);
     let c = cx.c.clone();
     let l = &c.look;
     let percent = |v: f32| format!("{:.0}%", v * 100.0);
@@ -157,18 +164,23 @@ pub fn page(cx: &mut Cx, view: R, y: &mut f32) {
     }
 
     head(cx, view, y, "DECORATION");
-    if let Some(i) = row(cx, view, y, 8, "Decoration", "A small scene beside the clock on your country's festive days.", &["Off", "On the day"], c.decor) {
+    if let Some(i) = row(cx, view, y, 8, "Decoration", "A film on the closed notch on your country's festive days. Or pick one below.", &["Off", "On the day"], c.decor) {
         cx.c.decor = i;
     }
     let one = c.decor.wrapping_sub(2);
     let at = |l: &[usize]| l.iter().position(|i| *i == one).unwrap_or(usize::MAX);
-    if let Some(i) = row(cx, view, y, 57, "For every day", "Shows this scene all the time.", &DAILY.map(|i| SCENE_NAMES[i]), at(&DAILY)) {
+    // Always there, so that the list does not jump when the first one is chosen.
+    preview(cx, view, y, true);
+    if let Some(i) = row(cx, view, y, 63, "Fill the whole notch", "Behind the clock and the signs. With those switched off above, only the film is left.", &NO_YES, l.whole as usize) {
+        cx.c.look.whole = i == 1;
+    }
+    if let Some(i) = row(cx, view, y, 57, "For every day", "Films that play all the time. Each tells a story of over two minutes.", &DAILY.map(|i| SCENE_NAMES[i]), at(&DAILY)) {
         (cx.c.decor, cx.c.look.middle) = (DAILY[i] + 2, 0);
     }
     if let Some(i) = row(cx, view, y, 58, "Rivalries", "Two against each other, in stories of over two minutes.", &RIVALS.map(|i| SCENE_NAMES[i]), at(&RIVALS)) {
         (cx.c.decor, cx.c.look.middle) = (RIVALS[i] + 2, 0);
     }
-    if let Some(i) = row(cx, view, y, 9, "Festive, every day", "Keeps one of the festive scenes on.", &FESTIVE.map(|i| SCENE_NAMES[i]), at(&FESTIVE)) {
+    if let Some(i) = row(cx, view, y, 9, "Festive, every day", "Keeps one of the festive films on.", &FESTIVE.map(|i| SCENE_NAMES[i]), at(&FESTIVE)) {
         (cx.c.decor, cx.c.look.middle) = (FESTIVE[i] + 2, 0);
     }
     country(cx, view, y);
@@ -177,6 +189,28 @@ pub fn page(cx: &mut Cx, view: R, y: &mut f32) {
         cx.c.always_move = i == 1;
     }
 
+    head(cx, view, y, "SWITCHING WINDOWS AND DESKTOPS");
+    const OFF_ON: [&str; 2] = ["Off", "On"];
+    let dock = crate::rings::elsewhere();
+    let about = if dock { "MacDock is running and does this already. The notch takes over when it is closed." } else { "Alt+Tab lifts your open windows into a ring that turns. Let go to switch." };
+    if let Some(i) = row(cx, view, y, 59, "Ring of windows", about, &OFF_ON, c.ring_windows as usize) {
+        cx.c.ring_windows = i == 1;
+    }
+    let about = if dock { "MacDock is running and does this already. The notch takes over when it is closed." } else { "Ctrl+Alt+Tab, or a sideways swipe with four fingers, turns through your desktops." };
+    if let Some(i) = row(cx, view, y, 60, "Ring of desktops", about, &OFF_ON, c.ring_desktops as usize) {
+        cx.c.ring_desktops = i == 1;
+    }
+    if c.ring_desktops {
+        let about = "Turns that ring. Takes the place of Windows' own swipe, which is back when this is off.";
+        if let Some(i) = row(cx, view, y, 61, "Four-finger swipe", about, &OFF_ON, c.ring_swipes as usize) {
+            cx.c.ring_swipes = i == 1;
+        }
+    }
+    if c.ring_windows || c.ring_desktops {
+        if let Some(i) = row(cx, view, y, 62, "Speed of the rings", "How fast they open, turn and close.", &["Slow", "Normal", "Fast"], c.ring_speed) {
+            cx.c.ring_speed = i;
+        }
+    }
     head(cx, view, y, "MOVEMENT");
     if let Some(v) = slider(cx, view, y, 9, "Speed", "How fast the notch opens, closes and changes its shape.", &percent(l.speed), l.speed, (0.5, 2.0), false) {
         cx.c.look.speed = near(v, 1.0, 0.04);
